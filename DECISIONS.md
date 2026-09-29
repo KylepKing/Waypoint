@@ -1,0 +1,195 @@
+# Waypoint — locked decisions
+
+Decisions that shape the schema, the Docker files, or the licence footing. Recorded with rationale so a
+future change is a deliberate reversal rather than a rediscovery.
+
+Decided 2026-09-29. Supersedes §0 of `SETUP-CHECKLIST.md`.
+
+| # | Decision | Choice |
+|---|---|---|
+| 1 | Positioning | Demo now, product later — architecture kept swappable |
+| 2 | Embeddings | Local `sentence-transformers` / `BAAI/bge-base-en-v1.5`, **768 dims** |
+| 3 | City #1 | New Orleans (Louisiana extract) |
+| 4 | Aspect data | Wikivoyage prose + OSM tags only — **no Yelp** |
+| 5 | Models | `claude-opus-5` primary, `claude-haiku-4-5` for extraction |
+| 6 | Frontend | Port `index.html` to React + Vite + Tailwind + TanStack Query |
+| 7 | Map tiles | CARTO for dev, behind `VITE_MAP_TILE_URL`; provider chosen at launch |
+
+---
+
+## 1. Positioning — demo now, product later
+
+Build the full pipeline to prove the architecture, but keep every data source and vendor behind an
+interface so nothing has to be unpicked later.
+
+**Consequence:** combined with decision 4, Waypoint's **data licensing is already commercially clean** —
+OSM (ODbL, attribution) and Wikivoyage (CC BY-SA, attribution + share-alike) are both fine for a product.
+The only non-commercial thing left in the stack is CARTO tiles, and that's a one-line env swap (decision 7).
+So you get the demo timeline without accruing a licensing debt. That was not true of the spec as written.
+
+---
+
+## 2. Embeddings — local bge-base, 768 dims
+
+`BAAI/bge-base-en-v1.5` via `sentence-transformers`. Free, no vendor, no key, no network call in the
+ingest path, runs on CPU in seconds at our row count.
+
+**Schema change from the spec:**
+
+```diff
+-  embedding vector(1536),
++  embedding vector(768),
+```
+
+**Notes:**
+- Keep `embedding_model` and `embedded_at` populated per row exactly as the spec says. That is what makes a
+  future re-embed survivable — you can backfill incrementally and query by model.
+- bge models want a query prefix at retrieval time (`"Represent this sentence for searching relevant
+  passages: "`) but **no prefix** when embedding the stored documents. Getting this backwards silently
+  degrades retrieval quality with no error. Encode it in `retrieval/queries.py`, not at call sites.
+- Adds ~400MB (torch + model weights) to the worker image. Put `sentence-transformers` in the `pipeline`
+  dependency group so the **api** image stays slim — the api never embeds anything.
+- Cache query embeddings by text hash as the spec requires; with a local model this is a latency
+  optimization rather than a cost one, but it still matters for the 90-second wall-clock cap.
+
+---
+
+## 3. City #1 — New Orleans
+
+Geofabrik `north-america/us/louisiana-latest.osm.pbf`. Already the prototype's demo city, dense and
+walkable, strong Wikivoyage coverage, and the food/music angle matches the spec's own example queries.
+
+`cities` row: timezone `America/Chicago`, `snapshot_date` = the date you download the extract.
+
+---
+
+## 4. Aspect data — Wikivoyage + OSM only, and mostly computed
+
+No Yelp. This drops a 5GB download, a licence acceptance, a fuzzy name+location entity-matching stage, and
+a batch LLM pass over millions of reviews.
+
+### Why this is stronger than it looks
+
+Three of the spec's four aspects are **better computed from geometry than extracted from review text**,
+because geometry is objective and reviews are noisy about exactly these things:
+
+| Aspect | Source | How |
+|---|---|---|
+| `walkability` | Computed (PostGIS) | Count of all OSM POI nodes within 400m, plus footway/pedestrian way length within 300m. Normalized to a −1..1 percentile within the city. |
+| `noise` | Computed (PostGIS) | Distance to the nearest `highway` in {motorway, trunk, primary, secondary}, plus count of `amenity` in {bar, pub, nightclub} within 150m. Inverted so quiet is positive. |
+| `value` | Computed (SQL) | `price_cents` percentile within `(city_id, category)`. Reviews conflate value with quality; a price percentile does not. |
+| `cleanliness` | **Dropped for v1** | Genuinely needs review text. Not derivable from OSM or Wikivoyage. Documented as a known gap rather than faked. |
+
+This makes `place_aspects` **deterministic and reproducible**, which is a direct win for the evaluation
+harness — an aspect score can't drift between runs, so a retrieval-quality regression is attributable to
+retrieval rather than to a re-extraction.
+
+### Schema change from the spec
+
+`review_count` no longer means anything, and the aspect enum loses a member:
+
+```diff
+ CREATE TABLE place_aspects (
+   id uuid PRIMARY KEY,
+   place_id uuid NOT NULL REFERENCES places(id) ON DELETE CASCADE,
+-  aspect text NOT NULL,                -- noise | cleanliness | walkability | value
++  aspect text NOT NULL,                -- noise | walkability | value
+   score real NOT NULL,                 -- -1.0 to 1.0
+-  review_count int NOT NULL,
++  source text NOT NULL,                -- computed | prose
++  sample_size int,                     -- nullable; POI/way count behind a computed score
+   UNIQUE (place_id, aspect)
+ );
+```
+
+### Consequence for Phase 2 — a real scope change
+
+`pipeline/ingest_osm.py` as specced extracts only the four place categories. Computed aspects need two
+things it would otherwise throw away:
+
+1. **All OSM POI nodes** in the bbox (not just our four categories) — for walkability density
+2. **Road and footway geometry** for the `highway` tags listed above — for noise and walkability
+
+So `ingest_osm.py` needs a second retained layer, e.g. an `osm_features` table with
+`geography(GEOMETRY, 4326)` + a `kind` column + a GiST index, written during the same pass. Then
+`pipeline/aspects.py` becomes **pure SQL over PostGIS** instead of an LLM batch job.
+
+Net effect on Phase 2: one extra ingest layer and a SQL file, in exchange for dropping the Yelp download,
+the entity matcher, and the batch LLM pass. Meaningfully less work overall, and less that can go wrong.
+
+### Consequence for retrieval
+
+The spec's advice still holds — filter on aspect score rather than hoping the embedding captures "quiet" —
+and now the filter is on an objective number. But with `cleanliness` gone, any user request about
+cleanliness falls through to the embedding over Wikivoyage prose. Accept it; don't fabricate a score.
+
+`interests` and subjective preferences beyond these three aspects are the embedding's job, which is what
+the spec intended anyway.
+
+---
+
+## 5. Models — Opus 5 primary, Haiku 4.5 for extraction
+
+| Role | Model | Where |
+|---|---|---|
+| Constraint parsing, agent tool loop, explanation render | `claude-opus-5` | `harness/`, `llm/gateway.py` |
+| Isolated verification extractor | `claude-haiku-4-5` | `llm/extraction.py` |
+| Wikivoyage prose → clean per-place `description` | `claude-haiku-4-5` via **Batch API** | `pipeline/ingest_wikivoyage.py` |
+
+**Notes:**
+- Opus 5 calls: `thinking: {type: "adaptive"}`. `budget_tokens` is rejected with a 400 on Opus 5 — don't
+  carry that pattern in from older code. Tune depth with `output_config: {effort: ...}` instead.
+- Haiku 4.5 still uses the older `{type: "enabled", budget_tokens: N}` form, but the extractor needs no
+  thinking at all — it's schema-constrained extraction. Leave it off.
+- The verification extractor is the **highest-volume call in the system** (20–30 pages per request, per
+  decision in the spec to verify the whole candidate set). Haiku there is the single biggest cost lever
+  you have.
+- **Prompt caching** on the agent loop: the tool schemas and system prompt never change between requests,
+  so cache that prefix and keep per-request content after the last breakpoint. Verify it's working via
+  `usage.cache_read_input_tokens` — if that's zero across runs, something volatile leaked into the prefix.
+- The offline Wikivoyage description pass goes through the **Message Batches API** at 50% off. It's an
+  offline CLI, so latency is irrelevant and there is no reason to pay full price.
+- Structured output: use `output_config: {format: {...}}`, and `strict: true` on tool definitions. Assistant
+  prefill is removed on both models — it returns a 400, so don't reach for it to force JSON shape.
+
+---
+
+## 6. Frontend — port to React + Vite
+
+`index.html` stays in the repo as the **visual specification**, not as shipped code. Port at Phase 9.
+
+Port order that avoids visual drift:
+1. Lift the design tokens first — the type scale (Fraunces / Instrument Sans / JetBrains Mono) and the warm
+   palette — into Tailwind v4 CSS theme vars, before any component exists.
+2. Self-host the three fonts rather than the Google CDN link.
+3. Then the three screens: request → progress → result.
+
+The prototype's MapLibre pin/popup code is worth lifting close to verbatim; it's the part where a rewrite
+buys nothing.
+
+---
+
+## 7. Map tiles — CARTO for dev, decided at launch
+
+Keep the prototype's CARTO raster tiles through Phase 9. Both the URL and the attribution string go behind
+`VITE_MAP_TILE_URL` / `VITE_MAP_TILE_ATTRIBUTION` so switching providers is an env change, not a code
+change.
+
+**This is the one open licensing item.** Before any public launch, pick MapTiler (easiest), Protomaps
+(cheapest, self-hosted pmtiles), or Stadia. Note that a vector-tile provider means rewriting the
+prototype's raster `style` block — so keep that block isolated in one module.
+
+---
+
+## Consolidated deltas to the spec
+
+Apply these when writing Phase 1 and Phase 2 code:
+
+1. `places.embedding` → `vector(768)`
+2. `place_aspects`: drop `review_count`, add `source` + `sample_size`, drop the `cleanliness` aspect
+3. New `osm_features` table (geometry + kind + GiST index) written by `ingest_osm.py`
+4. `pipeline/aspects.py` becomes SQL over PostGIS, not an LLM batch job
+5. No Yelp anywhere — remove it from the stack table, the data downloads, and the attribution list
+6. `pipeline/ingest_wikivoyage.py` gains a Haiku Batch API description-cleanup pass
+7. Add the `trip_events` table (see `SETUP-CHECKLIST.md` §5) — needed for `Last-Event-ID` SSE resume
+8. bge query/document prefix asymmetry handled in `retrieval/queries.py`

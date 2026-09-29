@@ -1,0 +1,61 @@
+# --- secrets ---
+# .env must never be committed. .env.example is the tracked template.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# --- data (OSM extracts, OSRM graphs, dumps, model weights) ---
+data/
+*.osm.pbf
+*.osrm
+*.osrm.*
+*.pmtiles
+*.xml.bz2
+
+# --- python ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# --- tooling caches ---
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.hypothesis/
+
+# --- node / frontend ---
+node_modules/
+frontend/dist/
+frontend/.vite/
+.pnpm-store/
+*.tsbuildinfo
+
+# --- eval artifacts ---
+eval/results/
+eval/runs/
+
+# --- os / editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.swp
+*~
+
+# --- keep VS Code shared settings, ignore per-user state ---
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
