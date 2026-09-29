@@ -1,0 +1,1289 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Waypoint · Plan a trip</title>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind v4 (browser build), Alpine.js, MapLibre GL, Iconify (Lucide + Phosphor sets) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/iconify-icon@2.1.0/dist/iconify-icon.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
+
+  <style type="text/tailwindcss">
+    @theme {
+      --color-paper: #F5F0E6;
+      --color-paper-2: #ECE4D3;
+      --color-card: #FFFCF6;
+      --color-ink: #13213C;
+      --color-ink-2: #2A3957;
+      --color-muted: #7A7263;
+      --color-line: #DDD3C0;
+      --color-coral: #E0592A;
+      --color-coral-soft: #FBE3D8;
+      --color-sea: #1D7285;
+      --color-sea-soft: #D8ECEF;
+      --color-sun: #E9A23B;
+      --color-sun-soft: #FBEFD6;
+      --color-moss: #4E7A33;
+      --color-moss-soft: #E2EDD7;
+      --font-display: "Fraunces", Georgia, serif;
+      --font-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, monospace;
+    }
+    @layer base {
+      html { -webkit-font-smoothing: antialiased; }
+      body { @apply bg-paper text-ink font-sans; }
+      ::selection { background: #E0592A33; }
+    }
+  </style>
+
+  <style>
+    [x-cloak] { display: none !important; }
+
+    /* Topographic contour backdrop */
+    .topo {
+      background-color: #F5F0E6;
+      background-image:
+        repeating-radial-gradient(ellipse at 12% 18%, transparent 0 22px, rgba(19,33,60,.055) 22px 23px),
+        repeating-radial-gradient(ellipse at 88% 72%, transparent 0 26px, rgba(19,33,60,.045) 26px 27px);
+    }
+    .grain::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .35; mix-blend-mode: multiply;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .08 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+
+    /* Boarding-pass perforation */
+    .perf { position: relative; }
+    .perf::before, .perf::after {
+      content: ""; position: absolute; top: -11px; width: 22px; height: 22px; border-radius: 999px; background: #F5F0E6;
+    }
+    .perf::before { left: -11px; } .perf::after { right: -11px; }
+    .perf-line { background-image: linear-gradient(90deg, #DDD3C0 50%, transparent 50%); background-size: 10px 1px; background-repeat: repeat-x; height: 1px; }
+
+    /* Dotted vertical route rail */
+    .rail { background-image: linear-gradient(#C9BEA7 55%, transparent 45%); background-size: 2px 9px; background-repeat: repeat-y; width: 2px; }
+    .rail-solid { background: linear-gradient(#13213C, #1D7285); width: 2px; }
+
+    /* Pulse ring for active waypoint */
+    @keyframes ping-soft { 0% { transform: scale(1); opacity: .55 } 100% { transform: scale(2.1); opacity: 0 } }
+    .ping-soft::after { content: ""; position: absolute; inset: 0; border-radius: 999px; background: currentColor; animation: ping-soft 1.4s cubic-bezier(0,0,.2,1) infinite; }
+
+    @keyframes dash { to { stroke-dashoffset: -40; } }
+    .march { animation: dash 2.4s linear infinite; }
+
+    @keyframes rise { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+    .rise { animation: rise .35s ease-out both; }
+
+    /* Map pins */
+    .wp-pin {
+      width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center; cursor: pointer;
+      background: #13213C; color: #FFFCF6; font: 600 12px/1 "JetBrains Mono", monospace;
+      border: 2.5px solid #FFFCF6; box-shadow: 0 3px 10px rgba(19,33,60,.35); transition: transform .15s, background .15s;
+    }
+    .wp-pin.is-hot, .wp-pin:hover { transform: scale(1.22); background: #E0592A; }
+    .wp-hotel {
+      width: 34px; height: 34px; display: grid; place-items: center; cursor: pointer; transform: rotate(45deg);
+      background: #E0592A; border: 2.5px solid #FFFCF6; border-radius: 8px 8px 8px 2px; box-shadow: 0 3px 12px rgba(224,89,42,.45);
+      transition: transform .15s;
+    }
+    .wp-hotel span { transform: rotate(-45deg); color: #fff; font: 700 11px/1 "JetBrains Mono", monospace; }
+    .wp-hotel.is-alt { background: #FFFCF6; border-color: #E0592A; box-shadow: 0 2px 8px rgba(19,33,60,.2); }
+    .wp-hotel.is-alt span { color: #E0592A; }
+    .wp-hotel:hover, .wp-hotel.is-hot { transform: rotate(45deg) scale(1.18); }
+    .maplibregl-ctrl-attrib { font-size: 10px; }
+    .maplibregl-popup-content { border-radius: 12px; padding: 10px 12px; font-family: "Instrument Sans", sans-serif; box-shadow: 0 8px 24px rgba(19,33,60,.18); }
+
+    .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
+    .scroll-thin::-webkit-scrollbar-thumb { background: #D5CAB3; border-radius: 99px; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+  </style>
+</head>
+
+<body x-data="waypoint()" x-init="boot()" class="min-h-screen">
+
+  <!-- ============ TOP BAR ============ -->
+  <header class="sticky top-0 z-40 border-b border-line/70 bg-paper/85 backdrop-blur">
+    <div class="mx-auto flex h-16 max-w-[1440px] items-center gap-4 px-4 sm:px-6">
+      <button @click="goHome()" class="group flex items-center gap-2.5">
+        <span class="relative grid h-9 w-9 place-items-center rounded-xl bg-ink text-card shadow-sm">
+          <svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="6" cy="18" r="2.2" fill="currentColor" stroke="none" />
+            <path d="M8 16.5c3-1.5 2-6 5.5-7.2" stroke-dasharray="2 2.6" />
+            <path d="M18 3.5c-2.3 0-4 1.8-4 4 0 3 4 6.5 4 6.5s4-3.5 4-6.5c0-2.2-1.7-4-4-4Z" fill="#E0592A" stroke="#E0592A" />
+            <circle cx="18" cy="7.5" r="1.3" fill="#FFFCF6" stroke="none" />
+          </svg>
+        </span>
+        <span class="font-display text-[22px] font-semibold tracking-tight">Waypoint</span>
+      </button>
+
+      <!-- Journey breadcrumb -->
+      <nav class="mx-auto hidden items-center gap-1 md:flex" aria-label="Progress">
+        <template x-for="(s, i) in crumbs" :key="s.key">
+          <div class="flex items-center gap-1">
+            <div class="flex items-center gap-2 rounded-full px-3 py-1.5 text-sm transition"
+                 :class="screen === s.key ? 'bg-ink text-card' : (crumbIndex > i ? 'text-ink' : 'text-muted')">
+              <span class="grid h-4 w-4 place-items-center rounded-full border-2"
+                    :class="screen === s.key ? 'border-coral bg-coral' : (crumbIndex > i ? 'border-ink bg-ink' : 'border-muted/50')"></span>
+              <span x-text="s.label"></span>
+            </div>
+            <svg x-show="i < crumbs.length - 1" width="34" height="8" class="text-line"><line x1="2" y1="4" x2="32" y2="4" stroke="currentColor" stroke-width="2" stroke-dasharray="2 4" stroke-linecap="round"/></svg>
+          </div>
+        </template>
+      </nav>
+
+      <div class="ml-auto flex items-center gap-2">
+        <!-- Mock scenario switcher -->
+        <div class="relative" x-data="{ open: false }" @click.outside="open = false">
+          <button @click="open = !open" class="flex items-center gap-2 rounded-full border border-line bg-card px-3 py-1.5 text-xs font-medium text-ink-2 hover:border-ink/30">
+            <span class="h-2 w-2 rounded-full" :class="scenarioMeta.dot"></span>
+            <span class="hidden sm:inline">Scenario:</span>
+            <span x-text="scenarioMeta.label"></span>
+            <iconify-icon icon="lucide:chevron-down" class="text-muted"></iconify-icon>
+          </button>
+          <div x-cloak x-show="open" x-transition.origin.top.right class="absolute right-0 mt-2 w-72 rounded-2xl border border-line bg-card p-2 shadow-xl">
+            <p class="px-2 pb-2 pt-1 font-mono text-[10px] uppercase tracking-widest text-muted">Mock backend scenario</p>
+            <template x-for="sc in scenarios" :key="sc.key">
+              <button @click="scenario = sc.key; open = false; toastMsg('Scenario set: ' + sc.label)"
+                      class="flex w-full items-start gap-3 rounded-xl px-2 py-2 text-left hover:bg-paper"
+                      :class="scenario === sc.key && 'bg-paper'">
+                <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full" :class="sc.dot"></span>
+                <span>
+                  <span class="block text-sm font-medium" x-text="sc.label"></span>
+                  <span class="block text-xs text-muted" x-text="sc.desc"></span>
+                </span>
+              </button>
+            </template>
+          </div>
+        </div>
+        <span class="hidden rounded-full bg-sun-soft px-2.5 py-1 font-mono text-[10px] uppercase tracking-widest text-[#8a5a12] lg:inline">Mock · no backend</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============ SCREEN 1 · REQUEST ============ -->
+  <main x-show="screen === 'request'" x-transition.opacity.duration.300ms class="topo relative">
+    <section class="mx-auto grid max-w-[1280px] gap-10 px-4 pb-16 pt-10 sm:px-6 lg:grid-cols-[1.1fr_.9fr] lg:pt-16">
+      <!-- Left: form -->
+      <div>
+        <p class="mb-5 inline-flex items-center gap-2 rounded-full border border-line bg-card/80 px-3 py-1 font-mono text-[11px] uppercase tracking-[.18em] text-muted">
+          <iconify-icon icon="lucide:compass" class="text-coral"></iconify-icon> Agentic trip planner
+        </p>
+        <h1 class="font-display text-[44px] font-medium leading-[1.02] tracking-tight sm:text-6xl">
+          Tell us the trip.<br />
+          <span class="italic text-coral">We'll plot the route.</span>
+        </h1>
+        <p class="mt-5 max-w-xl text-lg leading-relaxed text-ink-2/80">
+          Describe it the way you'd text a friend. Waypoint turns it into a day-by-day plan where every stop is open when you arrive,
+          every walk is timed for real, and the total lands under your budget.
+        </p>
+
+        <form @submit.prevent="submitTrip()" class="relative mt-8 rounded-[28px] border border-line bg-card p-2 shadow-[0_20px_60px_-30px_rgba(19,33,60,.45)]">
+          <div class="rounded-[22px] border border-line/60 bg-paper/40 p-4 sm:p-5">
+            <label for="req" class="mb-2 flex items-center justify-between font-mono text-[11px] uppercase tracking-widest text-muted">
+              <span>Your trip, in plain English</span>
+              <span x-text="request.length + ' / 600'"></span>
+            </label>
+            <textarea id="req" x-model="request" maxlength="600" rows="4"
+                      class="w-full resize-none bg-transparent font-display text-xl leading-snug text-ink placeholder:text-muted/60 focus:outline-none"
+                      placeholder="4 days in New Orleans for two, under $1,800, live jazz every night…"></textarea>
+
+            <div class="mt-3 flex flex-wrap gap-2">
+              <template x-for="ex in examples" :key="ex.label">
+                <button type="button" @click="request = ex.text"
+                        class="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 transition hover:border-coral hover:text-coral">
+                  <iconify-icon :icon="ex.icon"></iconify-icon><span x-text="ex.label"></span>
+                </button>
+              </template>
+            </div>
+          </div>
+
+          <!-- City selector -->
+          <div class="grid gap-2 p-2 pt-3 sm:grid-cols-3">
+            <template x-for="c in cities" :key="c.id">
+              <button type="button" @click="c.available && (city = c.id)" :disabled="!c.available"
+                      class="group relative overflow-hidden rounded-2xl border p-3 text-left transition"
+                      :class="city === c.id ? 'border-ink bg-ink text-card' : (c.available ? 'border-line bg-card hover:border-ink/40' : 'cursor-not-allowed border-dashed border-line bg-paper/60 text-muted')">
+                <div class="flex items-center justify-between">
+                  <span class="font-display text-lg font-medium" x-text="c.name"></span>
+                  <iconify-icon x-show="city === c.id" icon="lucide:map-pin-check" class="text-coral"></iconify-icon>
+                </div>
+                <p class="font-mono text-[10px] tracking-wider opacity-70" x-text="c.coords"></p>
+                <p class="mt-2 text-xs" :class="city === c.id ? 'text-card/70' : 'text-muted'" x-text="c.available ? ('Snapshot ' + c.snapshot + ' · ' + c.places.toLocaleString() + ' places') : c.note"></p>
+              </button>
+            </template>
+          </div>
+
+          <div class="flex flex-col gap-3 px-3 pb-3 pt-1 sm:flex-row sm:items-center">
+            <p class="flex items-center gap-2 text-xs text-muted">
+              <iconify-icon icon="lucide:info"></iconify-icon>
+              Planning takes 20–60 seconds. You'll watch each step happen.
+            </p>
+            <button type="submit" :disabled="request.trim().length < 12"
+                    class="group ml-auto inline-flex items-center justify-center gap-2 rounded-full bg-coral px-6 py-3.5 font-medium text-white shadow-[0_10px_30px_-10px_rgba(224,89,42,.8)] transition hover:bg-[#c94c21] disabled:cursor-not-allowed disabled:opacity-40">
+              Plot my trip
+              <iconify-icon icon="lucide:arrow-right" class="transition group-hover:translate-x-0.5"></iconify-icon>
+            </button>
+          </div>
+        </form>
+
+        <!-- Guarantees -->
+        <ul class="mt-8 grid gap-3 sm:grid-cols-2">
+          <template x-for="g in guarantees" :key="g.t">
+            <li class="flex items-start gap-3 rounded-2xl border border-line/70 bg-card/60 p-3.5">
+              <span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg" :class="g.bg"><iconify-icon :icon="g.icon" class="text-lg" :class="g.fg"></iconify-icon></span>
+              <span>
+                <span class="block text-sm font-semibold" x-text="g.t"></span>
+                <span class="block text-xs leading-relaxed text-muted" x-text="g.d"></span>
+              </span>
+            </li>
+          </template>
+        </ul>
+      </div>
+
+      <!-- Right: illustrated route -->
+      <aside class="relative hidden lg:block">
+        <div class="grain sticky top-24 overflow-hidden rounded-[32px] border border-line bg-ink p-8 text-card shadow-2xl">
+          <div class="absolute inset-0 opacity-[.12]" style="background-image: repeating-radial-gradient(ellipse at 70% 30%, transparent 0 18px, #fff 18px 19px);"></div>
+          <div class="relative">
+            <div class="flex items-center justify-between font-mono text-[11px] uppercase tracking-widest text-card/60">
+              <span>How a plan gets made</span>
+              <span>N 29.95° · W 90.07°</span>
+            </div>
+            <svg viewBox="0 0 420 430" class="mt-4 w-full">
+              <path d="M40 390 C 120 380, 90 300, 170 285 S 330 270, 300 200 S 150 140, 220 95 S 360 60, 380 40"
+                    fill="none" stroke="#FFFCF6" stroke-opacity=".35" stroke-width="2.5" stroke-dasharray="6 8" class="march" stroke-linecap="round"/>
+              <g font-family="Instrument Sans" font-size="13">
+                <g transform="translate(40 390)"><circle r="9" fill="#FFFCF6"/><circle r="4" fill="#13213C"/><text x="18" y="4" fill="#FFFCF6">Parse</text><text x="18" y="20" fill="#FFFCF6" fill-opacity=".55" font-size="11">words → constraints</text></g>
+                <g transform="translate(170 285)"><circle r="9" fill="#FFFCF6"/><circle r="4" fill="#13213C"/><text x="18" y="4" fill="#FFFCF6">Retrieve</text><text x="18" y="20" fill="#FFFCF6" fill-opacity=".55" font-size="11">meaning + location search</text></g>
+                <g transform="translate(300 200)"><circle r="9" fill="#FFFCF6"/><circle r="4" fill="#13213C"/><text x="-18" y="4" fill="#FFFCF6" text-anchor="end">Verify</text><text x="-18" y="20" fill="#FFFCF6" fill-opacity=".55" font-size="11" text-anchor="end">live hours &amp; closures</text></g>
+                <g transform="translate(220 95)"><circle r="9" fill="#FFFCF6"/><circle r="4" fill="#13213C"/><text x="-18" y="4" fill="#FFFCF6" text-anchor="end">Solve</text><text x="-18" y="20" fill="#FFFCF6" fill-opacity=".55" font-size="11" text-anchor="end">routes · stay area · budget</text></g>
+                <g transform="translate(380 40)">
+                  <path d="M0 -26c-7 0-12 5.4-12 12 0 9 12 19 12 19s12-10 12-19c0-6.6-5-12-12-12Z" fill="#E0592A"/>
+                  <circle cy="-14" r="4" fill="#FFFCF6"/>
+                  <text x="-20" y="-10" fill="#FFFCF6" text-anchor="end" font-weight="600">Your itinerary</text>
+                </g>
+              </g>
+            </svg>
+            <div class="mt-4 grid grid-cols-3 gap-3 border-t border-card/15 pt-5">
+              <div><p class="font-display text-3xl">0</p><p class="text-xs text-card/60">stops scheduled while closed</p></div>
+              <div><p class="font-display text-3xl">~48<span class="text-lg">m</span></p><p class="text-xs text-card/60">saved per day by picking the base</p></div>
+              <div><p class="font-display text-3xl">≤ $</p><p class="text-xs text-card/60">always at or under your budget</p></div>
+            </div>
+            <p class="mt-5 rounded-xl bg-card/10 p-3 text-xs leading-relaxed text-card/70">
+              <span class="font-semibold text-card">Language model</span> for understanding you and explaining the plan.
+              <span class="font-semibold text-card">Constraint solvers</span> for the scheduling math. Neither does the other's job.
+            </p>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <footer class="border-t border-line/70 py-6 text-center text-xs text-muted">
+      Map data © OpenStreetMap contributors (ODbL) · Descriptions from Wikivoyage (CC BY-SA) · Waypoint mock UI
+    </footer>
+  </main>
+
+  <!-- ============ SCREEN 2 · PROGRESS ============ -->
+  <main x-cloak x-show="screen === 'progress'" x-transition.opacity.duration.300ms class="topo min-h-[calc(100vh-64px)]">
+    <section class="mx-auto max-w-[1180px] px-4 py-8 sm:px-6 lg:py-12">
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p class="font-mono text-[11px] uppercase tracking-widest text-muted">
+            <span x-text="revising ? 'POST /trips/' + tripId + '/revise' : 'POST /trips'"></span> → 202 ·
+            <span class="text-ink" x-text="tripId"></span>
+          </p>
+          <h2 class="mt-1 font-display text-4xl font-medium tracking-tight sm:text-5xl">
+            <span x-show="!finished">Plotting your route<span class="animate-pulse">…</span></span>
+            <span x-show="finished">Route plotted.</span>
+          </h2>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="rounded-full border border-line bg-card px-3 py-1.5 font-mono text-sm tabular-nums" x-text="elapsedLabel"></span>
+          <button x-show="!finished" @click="fast = true" class="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-sm hover:border-ink/40">
+            <iconify-icon icon="lucide:fast-forward"></iconify-icon> Skip ahead
+          </button>
+          <button x-show="!finished" @click="cancelRun()" class="rounded-full px-3 py-1.5 text-sm text-muted hover:text-coral">Cancel</button>
+        </div>
+      </div>
+
+      <!-- request echo -->
+      <div class="mt-6 flex gap-3 rounded-2xl border border-line bg-card/80 p-4">
+        <iconify-icon icon="lucide:quote" class="mt-0.5 shrink-0 text-xl text-coral"></iconify-icon>
+        <p class="font-display text-lg leading-snug text-ink-2" x-text="revising ? revision : request"></p>
+      </div>
+
+      <div class="mt-8 grid gap-6 lg:grid-cols-[1fr_1.05fr]">
+        <!-- Stage rail -->
+        <ol class="relative rounded-[28px] border border-line bg-card p-5 sm:p-7">
+          <template x-for="(st, i) in stages" :key="st.key">
+            <li class="relative flex gap-4 pb-7 last:pb-0">
+              <!-- rail -->
+              <div x-show="i < stages.length - 1" class="absolute left-[19px] top-11 bottom-1"
+                   :class="['done','degraded'].includes(st.status) ? 'rail-solid' : 'rail'"></div>
+              <!-- node -->
+              <div class="relative z-10 grid h-10 w-10 shrink-0 place-items-center rounded-full border-2 transition-all duration-300"
+                   :class="{
+                     'border-line bg-paper text-muted': st.status === 'pending',
+                     'border-coral bg-coral text-white text-coral ping-soft': st.status === 'active',
+                     'border-ink bg-ink text-card': st.status === 'done',
+                     'border-sun bg-sun text-white': st.status === 'degraded',
+                     'border-coral bg-coral-soft text-coral': st.status === 'failed',
+                     'border-dashed border-line bg-paper text-muted/50': st.status === 'skipped'
+                   }">
+                <iconify-icon class="relative z-10 text-lg text-inherit"
+                              :style="st.status==='active' && 'color:#fff'"
+                              :icon="st.status === 'done' ? 'lucide:check' : (st.status === 'failed' ? 'lucide:x' : (st.status === 'degraded' ? 'lucide:triangle-alert' : st.icon))"></iconify-icon>
+              </div>
+              <div class="min-w-0 flex-1 pt-1">
+                <div class="flex items-center gap-2">
+                  <h3 class="font-semibold" :class="st.status === 'pending' || st.status === 'skipped' ? 'text-muted' : 'text-ink'" x-text="st.label"></h3>
+                  <span class="rounded-full px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider"
+                        :class="{
+                          'bg-paper text-muted': st.status === 'pending' || st.status === 'skipped',
+                          'bg-coral-soft text-coral': st.status === 'active' || st.status === 'failed',
+                          'bg-moss-soft text-moss': st.status === 'done',
+                          'bg-sun-soft text-[#8a5a12]': st.status === 'degraded'
+                        }" x-text="st.status === 'active' ? 'running' : st.status"></span>
+                  <span x-show="st.ms" class="ml-auto font-mono text-[11px] text-muted" x-text="(st.ms/1000).toFixed(1) + 's'"></span>
+                </div>
+                <p class="mt-0.5 text-sm text-muted" x-text="st.summary || st.desc"></p>
+                <div x-show="st.chips && st.chips.length" class="mt-2 flex flex-wrap gap-1.5">
+                  <template x-for="c in st.chips" :key="c">
+                    <span class="rise rounded-md border border-line bg-paper px-2 py-0.5 font-mono text-[11px] text-ink-2" x-text="c"></span>
+                  </template>
+                </div>
+              </div>
+            </li>
+          </template>
+        </ol>
+
+        <!-- Live panel -->
+        <div class="flex flex-col gap-4">
+          <div class="flex-1 rounded-[28px] border border-line bg-card p-5">
+            <div class="mb-3 flex items-center justify-between">
+              <h3 class="flex items-center gap-2 font-semibold"><span class="relative flex h-2.5 w-2.5"><span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-coral opacity-60" x-show="!finished"></span><span class="relative inline-flex h-2.5 w-2.5 rounded-full" :class="finished ? 'bg-moss' : 'bg-coral'"></span></span> Agent activity</h3>
+              <span class="font-mono text-[11px] text-muted" x-text="feed.length + ' steps'"></span>
+            </div>
+            <div x-ref="feed" class="scroll-thin max-h-[330px] space-y-1.5 overflow-y-auto pr-1">
+              <template x-for="(f, i) in feed" :key="i">
+                <div class="rise flex items-start gap-2.5 rounded-lg px-2 py-1.5 text-sm" :class="f.kind === 'tool' ? 'bg-paper/70' : ''">
+                  <iconify-icon :icon="f.icon" class="mt-0.5 shrink-0" :class="f.tone"></iconify-icon>
+                  <span class="min-w-0 flex-1" :class="f.kind === 'tool' ? 'font-mono text-[12px] text-ink-2 break-all' : 'text-ink-2'" x-html="f.text"></span>
+                  <span class="shrink-0 font-mono text-[10px] text-muted" x-text="f.t"></span>
+                </div>
+              </template>
+              <p x-show="!feed.length" class="py-8 text-center text-sm text-muted">Waiting for the worker to pick up the job…</p>
+            </div>
+          </div>
+
+          <!-- SSE console -->
+          <div class="rounded-[22px] bg-ink p-4 text-card" x-data="{ open: false }">
+            <button @click="open = !open" class="flex w-full items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-card/60">
+              <iconify-icon icon="lucide:radio"></iconify-icon>
+              <span>GET /trips/<span x-text="tripId"></span>/events · text/event-stream</span>
+              <span class="ml-auto normal-case tracking-normal" x-text="events.length + ' events'"></span>
+              <iconify-icon :icon="open ? 'lucide:chevron-up' : 'lucide:chevron-down'"></iconify-icon>
+            </button>
+            <pre x-show="open" class="scroll-thin mt-3 max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-card/85"><template x-for="e in events" :key="e.id"><span><span class="text-sun">id: </span><span x-text="e.id"></span>
+<span class="text-sun">event: </span><span x-text="e.event"></span>
+<span class="text-sun">data: </span><span x-text="e.data"></span>
+
+</span></template></pre>
+          </div>
+
+          <div x-show="finished" x-transition class="flex items-center justify-between gap-3 rounded-[22px] border border-ink bg-ink/95 p-4 text-card">
+            <p class="text-sm"><span class="font-semibold">Plan ready.</span> <span class="text-card/70" x-text="readyNote"></span></p>
+            <button @click="showResult()" class="inline-flex items-center gap-2 rounded-full bg-coral px-4 py-2 text-sm font-medium text-white hover:bg-[#c94c21]">
+              Open itinerary <iconify-icon icon="lucide:arrow-right"></iconify-icon>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ SCREEN 3 · RESULT ============ -->
+  <main x-cloak x-show="screen === 'result'" class="relative">
+
+    <!-- Infeasible result -->
+    <section x-show="mode === 'infeasible'" class="topo min-h-[calc(100vh-64px)] px-4 py-12 sm:px-6">
+      <div class="mx-auto max-w-2xl rounded-[28px] border border-line bg-card p-7 shadow-xl sm:p-9">
+        <span class="inline-flex items-center gap-2 rounded-full bg-coral-soft px-3 py-1 font-mono text-[11px] uppercase tracking-widest text-coral">
+          <iconify-icon icon="lucide:octagon-alert"></iconify-icon> No feasible plan
+        </span>
+        <h2 class="mt-4 font-display text-4xl font-medium tracking-tight">We couldn't fit every constraint.</h2>
+        <p class="mt-3 text-lg text-ink-2/80">Rather than invent a plan, here's exactly what broke.</p>
+        <div class="mt-6 rounded-2xl border border-line bg-paper/60 p-5">
+          <p class="font-mono text-[11px] uppercase tracking-widest text-muted">Binding constraint</p>
+          <p class="mt-1 font-display text-2xl">Budget · <span class="text-coral">$600</span></p>
+          <p class="mt-2 text-ink-2">Your budget is about <strong>$210 short</strong> for three nights in the Marigny with two people, even after dropping every paid activity.</p>
+          <div class="mt-4 h-3 overflow-hidden rounded-full bg-line">
+            <div class="h-full rounded-full bg-gradient-to-r from-ink to-coral" style="width:100%"></div>
+          </div>
+          <div class="mt-1.5 flex justify-between font-mono text-[11px] text-muted"><span>minimum feasible $810</span><span>your cap $600</span></div>
+        </div>
+        <p class="mt-6 text-sm font-semibold">Pick a way forward</p>
+        <div class="mt-3 grid gap-3 sm:grid-cols-3">
+          <template x-for="o in relaxOptions" :key="o.t">
+            <button @click="applyRelax(o)" class="rounded-2xl border border-line bg-card p-4 text-left transition hover:-translate-y-0.5 hover:border-ink hover:shadow-lg">
+              <iconify-icon :icon="o.icon" class="text-xl text-sea"></iconify-icon>
+              <p class="mt-2 font-semibold" x-text="o.t"></p>
+              <p class="text-xs text-muted" x-text="o.d"></p>
+            </button>
+          </template>
+        </div>
+      </div>
+    </section>
+
+    <!-- Normal / degraded / basic result -->
+    <section x-show="mode !== 'infeasible'" class="lg:grid lg:h-[calc(100vh-64px)] lg:grid-cols-[minmax(460px,560px)_1fr]">
+
+      <!-- LEFT PANEL -->
+      <div class="scroll-thin relative z-10 overflow-y-auto border-r border-line bg-paper lg:h-full">
+        <div class="space-y-5 p-4 sm:p-6">
+
+          <!-- Mode banners -->
+          <div x-show="mode === 'degraded'" class="flex gap-3 rounded-2xl border border-sun/50 bg-sun-soft p-4">
+            <iconify-icon icon="lucide:triangle-alert" class="mt-0.5 shrink-0 text-xl text-sun"></iconify-icon>
+            <div class="text-sm">
+              <p class="font-semibold text-[#6d4508]">Live verification was skipped</p>
+              <p class="text-[#6d4508]/80">The verification provider timed out, so hours come from our <span class="font-mono">2026-09-20</span> snapshot and weren't re-checked today. Stops are marked <em>unverified</em>. Routes and budget are still fully solved.</p>
+            </div>
+          </div>
+          <div x-show="mode === 'basic'" class="flex gap-3 rounded-2xl border border-coral/40 bg-coral-soft p-4">
+            <iconify-icon icon="lucide:circle-alert" class="mt-0.5 shrink-0 text-xl text-coral"></iconify-icon>
+            <div class="text-sm">
+              <p class="font-semibold text-[#8f2f0d]">Basic mode</p>
+              <p class="text-[#8f2f0d]/85">The full planning pipeline didn't finish, so this is a basic AI-generated itinerary. Opening hours, travel times, and prices haven't been verified, so please double-check before you go.</p>
+              <button @click="rerunFull()" class="mt-2 inline-flex items-center gap-1.5 rounded-full bg-coral px-3 py-1 text-xs font-medium text-white"><iconify-icon icon="lucide:rotate-ccw"></iconify-icon> Try the full planner again</button>
+            </div>
+          </div>
+          <div x-show="justRevised" x-transition class="flex items-center gap-3 rounded-2xl border border-sea/40 bg-sea-soft p-3 text-sm text-sea">
+            <iconify-icon icon="lucide:git-compare-arrows" class="text-lg"></iconify-icon>
+            <span><strong>Revised.</strong> Day 2 now starts later and drops Magazine St. Everything else held.</span>
+            <button @click="justRevised = false" class="ml-auto"><iconify-icon icon="lucide:x"></iconify-icon></button>
+          </div>
+
+          <!-- Boarding-pass trip header -->
+          <article class="overflow-hidden rounded-[26px] border border-line bg-card shadow-[0_18px_50px_-30px_rgba(19,33,60,.5)]">
+            <div class="relative bg-ink px-5 pb-5 pt-4 text-card">
+              <div class="absolute inset-0 opacity-[.10]" style="background-image: repeating-radial-gradient(ellipse at 90% 0%, transparent 0 14px, #fff 14px 15px);"></div>
+              <div class="relative flex items-center justify-between font-mono text-[10px] uppercase tracking-[.2em] text-card/60">
+                <span>Itinerary · <span x-text="trip.id"></span></span>
+                <span class="rounded-full px-2 py-0.5 tracking-widest"
+                      :class="mode === 'full' ? 'bg-moss text-white' : (mode === 'degraded' ? 'bg-sun text-ink' : 'bg-coral text-white')"
+                      x-text="mode"></span>
+              </div>
+              <div class="relative mt-3 flex items-end justify-between gap-4">
+                <div>
+                  <p class="font-mono text-xs text-card/60">FROM</p>
+                  <p class="font-display text-3xl leading-none">HOU</p>
+                </div>
+                <svg viewBox="0 0 120 24" class="mb-2 h-6 flex-1 text-card/50"><path d="M4 18 Q60 -6 116 18" fill="none" stroke="currentColor" stroke-dasharray="3 4" stroke-width="1.5"/><circle cx="60" cy="6" r="3" fill="#E0592A"/></svg>
+                <div class="text-right">
+                  <p class="font-mono text-xs text-card/60">TO</p>
+                  <p class="font-display text-3xl leading-none">MSY</p>
+                </div>
+              </div>
+              <h2 class="relative mt-4 font-display text-[28px] font-medium leading-tight" x-text="trip.title"></h2>
+              <p class="relative text-sm text-card/70"><span x-text="trip.dates"></span> · <span x-text="trip.travelers"></span> travelers · <span x-text="trip.nights"></span> nights</p>
+            </div>
+            <div class="perf"><div class="perf-line mx-4"></div></div>
+            <div class="grid grid-cols-3 divide-x divide-line/80 px-2 py-4 text-center">
+              <div>
+                <p class="font-mono text-[10px] uppercase tracking-widest text-muted">Spent</p>
+                <p class="font-display text-2xl" x-text="mode === 'basic' ? '—' : money(totalCost)"></p>
+                <p class="text-[11px] text-muted"><span x-show="mode === 'basic'">unpriced · cap </span><span x-show="mode !== 'basic'">of </span><span x-text="money(trip.budget)"></span></p>
+              </div>
+              <div>
+                <p class="font-mono text-[10px] uppercase tracking-widest text-muted">Transit / day</p>
+                <p class="font-display text-2xl"><span x-text="mode === 'basic' ? '—' : avgTransit"></span><span class="text-base" x-show="mode !== 'basic'">m</span></p>
+                <p class="text-[11px] text-moss" x-show="mode !== 'basic'">−<span x-text="trip.stay.savesMin"></span>m vs. a CBD base</p>
+                <p class="text-[11px] text-muted" x-show="mode === 'basic'">not computed</p>
+              </div>
+              <div>
+                <p class="font-mono text-[10px] uppercase tracking-widest text-muted">Violations</p>
+                <p class="font-display text-2xl" :class="mode === 'basic' ? 'text-muted' : 'text-moss'" x-text="mode === 'basic' ? '?' : '0'"></p>
+                <p class="text-[11px] text-muted" x-text="mode === 'basic' ? 'unchecked' : totalStops + ' stops checked'"></p>
+              </div>
+            </div>
+            <div class="flex flex-wrap gap-1.5 border-t border-line/70 px-4 py-3" x-show="mode !== 'basic'">
+              <template x-for="g in resultGuarantees" :key="g.t">
+                <span class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium" :class="g.ok ? 'bg-moss-soft text-moss' : 'bg-sun-soft text-[#8a5a12]'">
+                  <iconify-icon :icon="g.ok ? 'lucide:circle-check' : 'lucide:circle-dashed'"></iconify-icon><span x-text="g.t"></span>
+                </span>
+              </template>
+              <span class="ml-auto self-center font-mono text-[10px] text-muted">snapshot <span x-text="trip.snapshot"></span></span>
+            </div>
+          </article>
+
+          <!-- ===== BASIC MODE body ===== -->
+          <div x-show="mode === 'basic'" class="space-y-4">
+            <template x-for="(d, di) in basicPlan" :key="di">
+              <div class="rounded-2xl border border-dashed border-line bg-card p-4">
+                <p class="font-mono text-[11px] uppercase tracking-widest text-muted" x-text="'Day ' + (di + 1)"></p>
+                <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-2">
+                  <template x-for="l in d" :key="l"><li x-text="l"></li></template>
+                </ul>
+              </div>
+            </template>
+            <p class="text-center text-xs text-muted">Booking links are hidden in basic mode because these places weren't matched to our database.</p>
+          </div>
+
+          <!-- ===== FULL / DEGRADED body ===== -->
+          <div x-show="mode !== 'basic'">
+            <!-- section tabs -->
+            <div class="sticky top-0 z-20 -mx-4 bg-paper/95 px-4 py-2 backdrop-blur sm:-mx-6 sm:px-6">
+              <div class="flex rounded-full border border-line bg-card p-1">
+                <template x-for="t in tabs" :key="t.key">
+                  <button @click="setTab(t.key)" class="flex flex-1 items-center justify-center gap-1.5 rounded-full py-2 text-sm font-medium transition"
+                          :class="tab === t.key ? 'bg-ink text-card shadow' : 'text-muted hover:text-ink'">
+                    <iconify-icon :icon="t.icon"></iconify-icon><span x-text="t.label"></span>
+                  </button>
+                </template>
+              </div>
+            </div>
+
+            <!-- ITINERARY TAB -->
+            <div x-show="tab === 'itinerary'" class="mt-3 space-y-4">
+              <!-- day tabs -->
+              <div class="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
+                <template x-for="(d, i) in trip.days" :key="i">
+                  <button @click="setDay(i)" class="min-w-[112px] shrink-0 rounded-2xl border px-3 py-2.5 text-left transition"
+                          :class="day === i ? 'border-coral bg-coral text-white shadow-[0_10px_24px_-12px_rgba(224,89,42,.9)]' : 'border-line bg-card hover:border-ink/40'">
+                    <p class="font-mono text-[10px] uppercase tracking-widest" :class="day === i ? 'text-white/75' : 'text-muted'" x-text="'Day ' + (i + 1) + ' · ' + d.dow"></p>
+                    <p class="font-display text-lg leading-tight" x-text="d.date"></p>
+                    <p class="mt-0.5 text-[11px]" :class="day === i ? 'text-white/80' : 'text-muted'" x-text="d.stops.length + ' stops · ' + dayTransit(d) + 'm'"></p>
+                  </button>
+                </template>
+              </div>
+
+              <div class="flex items-baseline justify-between">
+                <h3 class="font-display text-2xl font-medium" x-text="currentDay.theme"></h3>
+                <span class="font-mono text-xs text-muted" x-text="money(dayCost(currentDay))"></span>
+              </div>
+
+              <!-- Timeline -->
+              <ol class="relative">
+                <!-- depart hotel -->
+                <li class="flex items-center gap-3 pb-1">
+                  <span class="grid h-8 w-8 place-items-center rounded-lg bg-coral-soft text-coral"><iconify-icon icon="lucide:bed-double"></iconify-icon></span>
+                  <span class="text-sm text-muted">Leave <span class="font-medium text-ink" x-text="chosenHotel.name"></span></span>
+                </li>
+                <li class="flex gap-3 py-1">
+                  <div class="flex w-8 justify-center"><div class="rail h-9"></div></div>
+                  <span class="self-center inline-flex items-center gap-1 font-mono text-[11px] text-muted">
+                    <iconify-icon :icon="modeIcon(currentDay.start.mode)"></iconify-icon><span x-text="currentDay.start.min + ' min ' + currentDay.start.mode"></span>
+                  </span>
+                </li>
+
+                <template x-for="(s, i) in currentDay.stops" :key="s.id">
+                  <li>
+                    <div class="group relative flex gap-3" @mouseenter="hot = s.id; highlight(s.id)" @mouseleave="hot = null; highlight(null)">
+                      <div class="flex w-8 flex-col items-center">
+                        <span class="grid h-8 w-8 shrink-0 place-items-center rounded-full font-mono text-xs font-semibold text-card transition"
+                              :class="hot === s.id ? 'scale-110 bg-coral' : 'bg-ink'" x-text="i + 1"></span>
+                      </div>
+                      <div @click="focusStop(s)" class="mb-1 flex-1 cursor-pointer rounded-2xl border bg-card p-3.5 transition"
+                           :class="hot === s.id ? 'border-coral shadow-lg' : 'border-line hover:border-ink/30'">
+                        <div class="flex items-start gap-3">
+                          <div class="min-w-0 flex-1">
+                            <p class="font-mono text-[11px] text-muted"><span class="font-semibold text-ink" x-text="s.start"></span> – <span x-text="s.end"></span> · <span x-text="s.cat"></span></p>
+                            <p class="mt-0.5 font-semibold leading-snug" x-text="s.name"></p>
+                            <p class="mt-0.5 flex items-center gap-1 text-xs text-muted"><iconify-icon icon="lucide:clock-3"></iconify-icon><span x-text="s.hours"></span></p>
+                          </div>
+                          <div class="flex flex-col items-end gap-1.5">
+                            <span class="grid h-9 w-9 place-items-center rounded-xl bg-paper text-lg text-ink-2"><iconify-icon :icon="s.icon"></iconify-icon></span>
+                            <span class="font-mono text-xs" x-text="s.cost ? money(s.cost) : 'free'"></span>
+                          </div>
+                        </div>
+                        <div class="mt-2.5 flex flex-wrap gap-1.5">
+                          <span x-show="s.must" class="inline-flex items-center gap-1 rounded-md bg-coral px-2 py-0.5 text-[11px] font-medium text-white"><iconify-icon icon="lucide:pin"></iconify-icon>must-include</span>
+                          <template x-for="e in s.ev" :key="e">
+                            <span class="rounded-md bg-sea-soft px-2 py-0.5 text-[11px] text-sea" x-text="'matched: ' + e"></span>
+                          </template>
+                          <span x-show="mode === 'full' && !s.flag" class="inline-flex items-center gap-1 rounded-md bg-moss-soft px-2 py-0.5 text-[11px] text-moss"><iconify-icon icon="lucide:shield-check"></iconify-icon>verified</span>
+                          <span x-show="mode === 'degraded'" class="inline-flex items-center gap-1 rounded-md border border-dashed border-sun px-2 py-0.5 text-[11px] text-[#8a5a12]"><iconify-icon icon="lucide:shield-question"></iconify-icon>unverified</span>
+                        </div>
+                        <p x-show="s.flag && mode === 'full'" class="mt-2 flex items-center gap-1.5 rounded-lg bg-sun-soft px-2.5 py-1.5 text-xs text-[#6d4508]">
+                          <iconify-icon icon="lucide:flag"></iconify-icon><span x-text="s.flag"></span>
+                        </p>
+                        <div x-show="s.book && mode !== 'basic'" class="mt-2.5 flex justify-end">
+                          <a href="#" @click.prevent.stop="toastMsg('Mock: would open ' + s.book + ' affiliate link')" class="inline-flex items-center gap-1 text-xs font-medium text-coral hover:underline">
+                            Book on <span x-text="s.book"></span><iconify-icon icon="lucide:arrow-up-right"></iconify-icon>
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+                    <!-- leg -->
+                    <div class="flex gap-3 py-1">
+                      <div class="flex w-8 justify-center"><div class="rail h-10"></div></div>
+                      <div class="flex flex-wrap items-center gap-2 self-center">
+                        <span class="inline-flex items-center gap-1 font-mono text-[11px] text-muted">
+                          <iconify-icon :icon="modeIcon(s.next.mode)"></iconify-icon>
+                          <span x-text="s.next.min + ' min ' + s.next.mode"></span>
+                          <span x-show="i === currentDay.stops.length - 1"> · back to base</span>
+                        </span>
+                        <span x-show="gapAfter(i) >= 60" class="rounded-full border border-dashed border-line px-2 py-0.5 text-[11px] text-muted" x-text="'free time · ' + fmtGap(gapAfter(i))"></span>
+                      </div>
+                    </div>
+                  </li>
+                </template>
+
+                <li class="flex items-center gap-3">
+                  <span class="grid h-8 w-8 place-items-center rounded-lg bg-coral-soft text-coral"><iconify-icon icon="lucide:moon-star"></iconify-icon></span>
+                  <span class="text-sm text-muted">Back at base for the night</span>
+                </li>
+              </ol>
+
+              <!-- solver notes -->
+              <div x-show="currentDay.notes.length" class="rounded-2xl border border-line bg-card/70 p-4">
+                <p class="flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-muted"><iconify-icon icon="lucide:cpu"></iconify-icon>Solver notes</p>
+                <ul class="mt-2 space-y-1.5 text-sm text-ink-2">
+                  <template x-for="n in currentDay.notes" :key="n">
+                    <li class="flex gap-2"><span class="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-sea"></span><span x-text="n"></span></li>
+                  </template>
+                </ul>
+              </div>
+            </div>
+
+            <!-- STAY TAB -->
+            <div x-show="tab === 'stay'" class="mt-3 space-y-4">
+              <div class="relative overflow-hidden rounded-2xl bg-sea p-5 text-card">
+                <div class="absolute -right-10 -top-10 h-40 w-40 rounded-full border-[18px] border-white/10"></div>
+                <div class="absolute -right-2 -top-2 h-24 w-24 rounded-full border-[10px] border-white/10"></div>
+                <p class="font-mono text-[11px] uppercase tracking-widest text-card/70">Recommended base</p>
+                <p class="mt-1 font-display text-3xl" x-text="trip.stay.name"></p>
+                <p class="mt-2 max-w-sm text-sm text-card/85">Staying here saves about <strong x-text="trip.stay.savesMin + ' minutes a day'"></strong> of transit versus <span x-text="trip.stay.vs"></span>, measured by solving your full itinerary from each candidate hotel.</p>
+              </div>
+
+              <!-- comparison bars -->
+              <div class="rounded-2xl border border-line bg-card p-4">
+                <p class="mb-3 font-mono text-[11px] uppercase tracking-widest text-muted">Avg. transit per day, full solve from each hotel</p>
+                <template x-for="(h, i) in trip.hotels" :key="h.id">
+                  <div class="mb-2.5 last:mb-0">
+                    <div class="mb-1 flex justify-between text-xs"><span class="font-medium" x-text="'H' + (i+1) + ' · ' + h.area"></span><span class="font-mono" x-text="h.transit + ' min'"></span></div>
+                    <div class="h-2 overflow-hidden rounded-full bg-paper-2"><div class="h-full rounded-full transition-all duration-700" :class="i === 0 ? 'bg-coral' : 'bg-ink/35'" :style="'width:' + (h.transit / 180 * 100) + '%'"></div></div>
+                  </div>
+                </template>
+              </div>
+
+              <template x-for="(h, i) in trip.hotels" :key="h.id">
+                <article class="rounded-2xl border bg-card p-4 transition" :class="hotel === h.id ? 'border-coral ring-4 ring-coral/10' : 'border-line'"
+                         @mouseenter="highlight(h.id)" @mouseleave="highlight(null)">
+                  <div class="flex items-start gap-3">
+                    <span class="grid h-10 w-10 shrink-0 rotate-45 place-items-center rounded-[10px_10px_10px_3px]" :class="i === 0 ? 'bg-coral' : 'border-2 border-coral bg-card'">
+                      <span class="-rotate-45 font-mono text-[11px] font-bold" :class="i === 0 ? 'text-white' : 'text-coral'" x-text="'H' + (i+1)"></span>
+                    </span>
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-2">
+                        <h4 class="font-semibold" x-text="h.name"></h4>
+                        <span x-show="i === 0" class="rounded-full bg-moss-soft px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-moss">Best base</span>
+                      </div>
+                      <p class="text-xs text-muted"><span x-text="h.area"></span> · <span x-text="h.transit + ' min/day transit'"></span></p>
+                    </div>
+                    <div class="text-right">
+                      <p class="font-display text-xl" x-text="h.price"></p>
+                      <p class="text-[10px] text-muted">/ night, est.</p>
+                    </div>
+                  </div>
+                  <!-- aspect meters -->
+                  <div class="mt-3 grid grid-cols-3 gap-2">
+                    <template x-for="a in h.aspects" :key="a.k">
+                      <div class="rounded-lg bg-paper px-2 py-1.5">
+                        <div class="flex justify-between text-[10px] text-muted"><span x-text="a.k"></span><span class="font-mono" x-text="a.v.toFixed(2)"></span></div>
+                        <div class="mt-1 h-1 rounded-full bg-line"><div class="h-1 rounded-full bg-sea" :style="'width:' + a.v*100 + '%'"></div></div>
+                      </div>
+                    </template>
+                  </div>
+                  <div class="mt-2.5 flex flex-wrap gap-1.5">
+                    <template x-for="e in h.ev" :key="e"><span class="rounded-md bg-sea-soft px-2 py-0.5 text-[11px] text-sea" x-text="'matched: ' + e"></span></template>
+                  </div>
+                  <div class="mt-3 flex items-center gap-2">
+                    <button @click="chooseHotel(h)" class="rounded-full border px-3 py-1.5 text-xs font-medium transition"
+                            :class="hotel === h.id ? 'border-ink bg-ink text-card' : 'border-line hover:border-ink/40'"
+                            x-text="hotel === h.id ? 'Your base' : 'Use as base'"></button>
+                    <a href="#" @click.prevent="toastMsg('Mock: would open Stay22 deep link for ' + h.name)" class="ml-auto inline-flex items-center gap-1.5 rounded-full bg-coral px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#c94c21]">
+                      Check prices <iconify-icon icon="lucide:arrow-up-right"></iconify-icon>
+                    </a>
+                  </div>
+                </article>
+              </template>
+              <p class="text-center text-[11px] text-muted">Prices are estimates. Live rates appear on the booking partner's site.</p>
+            </div>
+
+            <!-- BUDGET TAB -->
+            <div x-show="tab === 'budget'" class="mt-3 space-y-4">
+              <div class="rounded-2xl border border-line bg-card p-5">
+                <div class="flex items-end justify-between">
+                  <div>
+                    <p class="font-mono text-[11px] uppercase tracking-widest text-muted">Estimated total</p>
+                    <p class="font-display text-4xl" x-text="money(totalCost)"></p>
+                  </div>
+                  <p class="text-right text-sm"><span class="font-semibold text-moss" x-text="money(trip.budget - totalCost)"></span><br /><span class="text-xs text-muted">under your cap</span></p>
+                </div>
+                <!-- stacked bar -->
+                <div class="relative mt-4 flex h-4 overflow-hidden rounded-full bg-paper-2">
+                  <template x-for="b in budgetBreakdown" :key="b.k">
+                    <div class="h-full transition-all duration-700" :class="b.c" :style="'width:' + (b.v / trip.budget * 100) + '%'"></div>
+                  </template>
+                </div>
+                <div class="mt-1 flex justify-between font-mono text-[10px] text-muted"><span>$0</span><span x-text="money(trip.budget) + ' cap'"></span></div>
+                <ul class="mt-4 space-y-2">
+                  <template x-for="b in budgetBreakdown" :key="b.k">
+                    <li class="flex items-center gap-3 text-sm">
+                      <span class="h-3 w-3 rounded" :class="b.c"></span>
+                      <span class="flex-1" x-text="b.k"></span>
+                      <span class="text-xs text-muted" x-text="b.note"></span>
+                      <span class="w-16 text-right font-mono" x-text="money(b.v)"></span>
+                    </li>
+                  </template>
+                </ul>
+              </div>
+
+              <div class="rounded-2xl border border-line bg-card p-5">
+                <p class="flex items-center gap-2 font-semibold"><iconify-icon icon="lucide:scissors" class="text-coral"></iconify-icon>Dropped to fit</p>
+                <p class="text-xs text-muted">The budget packager keeps the highest value per dollar. These didn't make the cut.</p>
+                <ul class="mt-3 divide-y divide-line/70">
+                  <template x-for="d in trip.dropped" :key="d.name">
+                    <li class="flex items-start gap-3 py-2.5">
+                      <iconify-icon :icon="d.icon" class="mt-0.5 text-muted"></iconify-icon>
+                      <div class="flex-1"><p class="text-sm font-medium line-through decoration-coral/60" x-text="d.name"></p><p class="text-xs text-muted" x-text="d.why"></p></div>
+                      <span class="font-mono text-sm text-muted" x-text="money(d.cost)"></span>
+                    </li>
+                  </template>
+                </ul>
+              </div>
+            </div>
+
+            <!-- Why this plan -->
+            <div class="mt-5 rounded-2xl border border-line bg-card p-5">
+              <p class="flex items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-muted"><iconify-icon icon="lucide:sparkles" class="text-coral"></iconify-icon>Why this plan</p>
+              <p class="mt-2 font-display text-[17px] leading-relaxed text-ink-2" x-text="trip.why"></p>
+              <details class="mt-3 text-xs text-muted">
+                <summary class="cursor-pointer select-none">What Waypoint understood</summary>
+                <pre class="mt-2 overflow-x-auto rounded-xl bg-ink p-3 font-mono text-[11px] leading-relaxed text-card/85" x-text="JSON.stringify(trip.constraints, null, 2)"></pre>
+              </details>
+            </div>
+          </div>
+
+          <!-- Revise -->
+          <form @submit.prevent="submitRevision()" class="sticky bottom-3 z-20 rounded-2xl border border-ink/80 bg-card p-2 shadow-[0_20px_40px_-20px_rgba(19,33,60,.55)]">
+            <div class="flex items-center gap-2">
+              <iconify-icon icon="lucide:wand-sparkles" class="ml-2 text-lg text-coral"></iconify-icon>
+              <input x-model="revision" class="min-w-0 flex-1 bg-transparent px-1 py-2 text-sm placeholder:text-muted focus:outline-none" placeholder="Adjust the plan… e.g. make day 2 a slower morning" />
+              <button :disabled="!revision.trim()" class="rounded-xl bg-ink px-3.5 py-2 text-sm font-medium text-card disabled:opacity-40">Revise</button>
+            </div>
+          </form>
+          <p class="pb-2 text-center text-[10px] text-muted">© OpenStreetMap contributors · Wikivoyage CC BY-SA · prompt <span class="font-mono" x-text="trip.promptVersion"></span></p>
+        </div>
+      </div>
+
+      <!-- RIGHT: MAP -->
+      <div class="relative h-[420px] lg:h-full">
+        <div id="map" class="absolute inset-0 bg-paper-2"></div>
+        <div x-show="!mapReady" class="topo absolute inset-0 grid place-items-center">
+          <div class="text-center text-sm text-muted"><iconify-icon icon="lucide:map" class="text-3xl"></iconify-icon><p class="mt-2" x-text="mapError || 'Loading map…'"></p></div>
+        </div>
+        <div x-show="mode === 'basic'" class="absolute inset-0 grid place-items-center bg-paper/80 backdrop-blur-sm">
+          <div class="max-w-xs text-center text-sm text-muted"><iconify-icon icon="lucide:map-pin-off" class="text-3xl"></iconify-icon><p class="mt-2">No map in basic mode. These places weren't matched to real coordinates.</p></div>
+        </div>
+
+        <!-- map overlay: legend + day chips -->
+        <div x-show="mode !== 'basic'" class="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-start justify-between gap-2 p-4">
+          <div class="pointer-events-auto rounded-2xl border border-line bg-card/95 px-4 py-3 shadow-lg backdrop-blur">
+            <p class="font-mono text-[10px] uppercase tracking-widest text-muted" x-text="tab === 'stay' ? 'Stay area' : 'Day ' + (day + 1) + ' route'"></p>
+            <p class="font-display text-lg leading-tight" x-text="tab === 'stay' ? trip.stay.name : currentDay.theme"></p>
+            <div class="mt-2 flex items-center gap-3 text-[11px] text-muted">
+              <span class="flex items-center gap-1"><span class="h-3 w-3 rounded-full bg-ink ring-2 ring-white"></span>stop</span>
+              <span class="flex items-center gap-1"><span class="h-3 w-3 rotate-45 rounded-[3px] bg-coral ring-2 ring-white"></span>hotel</span>
+              <span class="flex items-center gap-1"><span class="h-3 w-3 rounded-full border-2 border-dashed border-coral bg-coral/15"></span>stay area</span>
+            </div>
+          </div>
+          <div class="pointer-events-auto flex gap-1 rounded-full border border-line bg-card/95 p-1 shadow-lg backdrop-blur">
+            <button @click="fitAll()" class="rounded-full px-3 py-1.5 text-xs font-medium hover:bg-paper" title="Fit to route"><iconify-icon icon="lucide:scan"></iconify-icon></button>
+            <button @click="toggleStyle()" class="rounded-full px-3 py-1.5 text-xs font-medium hover:bg-paper" title="Toggle basemap"><iconify-icon icon="lucide:layers"></iconify-icon></button>
+          </div>
+        </div>
+
+        <!-- bottom stat strip -->
+        <div x-show="mode !== 'basic' && tab === 'itinerary'" class="pointer-events-none absolute inset-x-0 bottom-0 hidden p-4 lg:block">
+          <div class="pointer-events-auto mx-auto flex max-w-xl items-center justify-between gap-4 rounded-2xl bg-ink/95 px-5 py-3 text-card shadow-xl backdrop-blur">
+            <div><p class="font-mono text-[10px] uppercase tracking-widest text-card/50">Stops</p><p class="font-display text-xl" x-text="currentDay.stops.length"></p></div>
+            <div><p class="font-mono text-[10px] uppercase tracking-widest text-card/50">Transit</p><p class="font-display text-xl" x-text="dayTransit(currentDay) + ' min'"></p></div>
+            <div><p class="font-mono text-[10px] uppercase tracking-widest text-card/50">Day spend</p><p class="font-display text-xl" x-text="money(dayCost(currentDay))"></p></div>
+            <div><p class="font-mono text-[10px] uppercase tracking-widest text-card/50">Window</p><p class="font-display text-xl" x-text="currentDay.stops[0].start + '–' + currentDay.stops[currentDay.stops.length-1].end"></p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Toast -->
+  <div x-cloak x-show="toast" x-transition.opacity class="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-ink px-4 py-2.5 text-sm text-card shadow-2xl">
+    <span x-text="toast"></span>
+  </div>
+
+  <!-- ================================================================== -->
+  <script>
+  /* ---------------- MOCK DATA ---------------- */
+  const CITIES = [
+    { id: 'nola', name: 'New Orleans', coords: '29.95° N · 90.07° W', snapshot: '2026-09-20', places: 4812, available: true },
+    { id: 'nash', name: 'Nashville', coords: '36.16° N · 86.78° W', available: false, note: 'Snapshot building · ready Oct 3' },
+    { id: 'phl', name: 'Philadelphia', coords: '39.95° N · 75.17° W', available: false, note: 'Coming after v1' },
+  ];
+
+  const EXAMPLES = [
+    { label: 'Jazz & Creole, 4 days', icon: 'lucide:music-2', text: "4 days in New Orleans for two, mid-October, under $1,800. Live jazz every night, great Creole food, and one good museum. Somewhere quiet to sleep, and we'd rather walk than drive. Must see Preservation Hall." },
+    { label: 'Slow long weekend', icon: 'lucide:coffee', text: 'A slow long weekend in New Orleans: coffee shops, bookstores, a park, nothing before 10am, $900 total for one person.' },
+    { label: 'With my parents', icon: 'lucide:users', text: 'First time in New Orleans with my parents. Lots of sitting down, no late nights, good seafood, and a steamboat if it fits. About $2,500 for three people.' },
+  ];
+
+  const GUARANTEES = [
+    { t: 'Open when you arrive', d: 'Every stop checked against that date\'s real opening hours.', icon: 'lucide:clock-check', bg: 'bg-moss-soft', fg: 'text-moss' },
+    { t: 'Real travel times', d: 'Walks and rides come from a routing engine, not a guess.', icon: 'lucide:footprints', bg: 'bg-sea-soft', fg: 'text-sea' },
+    { t: 'At or under budget', d: 'A solver packs the plan so the total never passes your cap.', icon: 'lucide:wallet', bg: 'bg-sun-soft', fg: 'text-[#8a5a12]' },
+    { t: 'Honest when it can\'t', d: 'If nothing fits, we name the constraint instead of inventing a plan.', icon: 'lucide:badge-info', bg: 'bg-coral-soft', fg: 'text-coral' },
+  ];
+
+  const STAGE_DEFS = [
+    { key: 'parsed',    label: 'Parse request',   icon: 'lucide:scan-text',    desc: 'Turning your words into structured constraints' },
+    { key: 'retrieved', label: 'Retrieve places', icon: 'lucide:telescope',    desc: 'Hybrid semantic + spatial search over the city' },
+    { key: 'verified',  label: 'Verify live',     icon: 'lucide:shield-check', desc: 'Checking current hours and closures on the web' },
+    { key: 'solved',    label: 'Solve itinerary', icon: 'lucide:route',        desc: 'Stay area, daily routes, and budget' },
+    { key: 'rendered',  label: 'Write it up',     icon: 'lucide:feather',      desc: 'Explanation and booking links' },
+  ];
+
+  const SCENARIOS = [
+    { key: 'full',       label: 'Full plan',  dot: 'bg-moss',  desc: 'Every stage succeeds.' },
+    { key: 'degraded',   label: 'Degraded',   dot: 'bg-sun',   desc: 'Verification provider times out; stops shown as unverified.' },
+    { key: 'basic',      label: 'Basic mode', dot: 'bg-coral', desc: 'Retrieval fails; single LLM call with an honest banner.' },
+    { key: 'infeasible', label: 'Infeasible', dot: 'bg-ink',   desc: 'Budget too tight; solver names the binding constraint.' },
+  ];
+
+  const TRIP = {
+    id: 'trp_8f3a2c',
+    title: '4 days in New Orleans',
+    dates: 'Fri Oct 16 – Mon Oct 19, 2026',
+    nights: 3, travelers: 2, budget: 1800,
+    snapshot: '2026-09-20',
+    promptVersion: 'parse@v3 · explain@v5',
+    constraints: {
+      city: 'new-orleans', start_date: '2026-10-16', end_date: '2026-10-19', travelers: 2,
+      budget_cents: 180000,
+      interests: ['live jazz', 'creole food', 'museum'],
+      must_include: ['Preservation Hall'],
+      lodging: { aspects: { noise: '>= 0.70' } },
+      travel_mode: 'walk_transit', pace: 'moderate', day_start: '09:00', day_end: '22:30'
+    },
+    stay: { name: 'Faubourg Marigny', center: [-90.0567, 29.9642], radiusKm: 0.55, savesMin: 48, vs: 'a base in the CBD' },
+    hotels: [
+      { id: 'h1', name: 'Faubourg Row Inn', area: 'Marigny', ll: [-90.0556, 29.9650], price: '$170–210', nightly: 189, transit: 89,
+        aspects: [{ k: 'quiet', v: .86 }, { k: 'walkable', v: .91 }, { k: 'clean', v: .88 }], ev: ['quiet street', 'courtyard', '2 blocks to Frenchmen'] },
+      { id: 'h2', name: 'Esplanade Courtyard House', area: 'Esplanade Ridge', ll: [-90.0632, 29.9668], price: '$150–185', nightly: 168, transit: 98,
+        aspects: [{ k: 'quiet', v: .9 }, { k: 'walkable', v: .78 }, { k: 'clean', v: .84 }], ev: ['quiet', 'garden'] },
+      { id: 'h3', name: 'Warehouse Loft Hotel', area: 'CBD / Warehouse', ll: [-90.0688, 29.9442], price: '$210–260', nightly: 232, transit: 137,
+        aspects: [{ k: 'quiet', v: .61 }, { k: 'walkable', v: .88 }, { k: 'clean', v: .93 }], ev: ['near WWII Museum'] },
+      { id: 'h4', name: 'Garden Oak House', area: 'Garden District', ll: [-90.0822, 29.9296], price: '$180–230', nightly: 204, transit: 165,
+        aspects: [{ k: 'quiet', v: .92 }, { k: 'walkable', v: .72 }, { k: 'clean', v: .9 }], ev: ['quiet', 'historic home'] },
+    ],
+    days: [
+      { dow: 'Fri', date: 'Oct 16', theme: 'French Quarter classics', start: { min: 14, mode: 'walk' },
+        notes: ['Preservation Hall pinned first, then the day was built around its 20:15 set.', 'Historic New Orleans Collection chosen as your museum here: free, quiet, and 4 minutes from lunch.'],
+        stops: [
+          { id: 'd1a', name: 'Café Du Monde', cat: 'Breakfast', icon: 'lucide:coffee', ll: [-90.0618, 29.9575], start: '09:00', end: '09:45', cost: 18, hours: 'Open daily 07:00–23:00', ev: ['classic breakfast'], next: { min: 3, mode: 'walk' } },
+          { id: 'd1b', name: 'Jackson Square & St. Louis Cathedral', cat: 'Landmark', icon: 'lucide:church', ll: [-90.0630, 29.9577], start: '09:50', end: '10:50', cost: 0, hours: 'Cathedral 08:30–16:00', ev: ['landmarks'], next: { min: 6, mode: 'walk' } },
+          { id: 'd1c', name: 'The Historic New Orleans Collection', cat: 'Museum', icon: 'lucide:library', ll: [-90.0672, 29.9565], start: '10:55', end: '12:25', cost: 0, hours: 'Tue–Sun 09:30–16:30', ev: ['one good museum', 'quiet'], next: { min: 4, mode: 'walk' } },
+          { id: 'd1d', name: 'Napoleon House', cat: 'Lunch', icon: 'lucide:utensils', ll: [-90.0654, 29.9563], start: '12:30', end: '13:40', cost: 42, hours: 'Open 11:00–21:00', ev: ['creole food'], next: { min: 11, mode: 'walk' } },
+          { id: 'd1e', name: 'French Market', cat: 'Market', icon: 'lucide:shopping-basket', ll: [-90.0586, 29.9602], start: '13:55', end: '15:10', cost: 25, hours: 'Open 09:00–18:00', ev: ['local food stalls'], next: { min: 12, mode: 'walk' } },
+          { id: 'd1f', name: 'Bayona', cat: 'Dinner', icon: 'lucide:wine', ll: [-90.0663, 29.9583], start: '18:30', end: '20:00', cost: 118, hours: 'Dinner 17:30–21:30', ev: ['creole food'], book: 'OpenTable', next: { min: 3, mode: 'walk' } },
+          { id: 'd1g', name: 'Preservation Hall', cat: 'Live jazz', icon: 'lucide:music-4', ll: [-90.0653, 29.9582], start: '20:15', end: '21:15', cost: 50, hours: 'Sets 17:00–22:00', ev: ['live jazz'], must: true, book: 'Viator', next: { min: 14, mode: 'walk' } },
+        ] },
+      { dow: 'Sat', date: 'Oct 17', theme: 'Garden District & the WWII Museum', start: { min: 32, mode: 'streetcar' },
+        notes: ['Magazine St. hours flagged, not changed: only one low-confidence source disagreed.', 'Museum placed last so it ends exactly at closing (17:00).'],
+        stops: [
+          { id: 'd2a', name: 'Garden District walking loop', cat: 'Self-guided walk', icon: 'lucide:footprints', ll: [-90.0836, 29.9281], start: '09:30', end: '11:00', cost: 0, hours: 'Public streets', ev: ['walkable', 'architecture'], next: { min: 7, mode: 'walk' } },
+          { id: 'd2b', name: 'Magazine Street shops', cat: 'Shopping', icon: 'lucide:shopping-bag', ll: [-90.0856, 29.9238], start: '11:10', end: '12:15', cost: 30, hours: 'Most shops 10:00–18:00', ev: ['local shops'], flag: 'Hours may have changed · check before you go', next: { min: 9, mode: 'walk' } },
+          { id: 'd2c', name: "Commander's Palace", cat: 'Lunch', icon: 'lucide:utensils', ll: [-90.0843, 29.9287], start: '12:30', end: '14:00', cost: 96, hours: 'Open 11:30–22:00', ev: ['creole food', 'jazz brunch'], book: 'OpenTable', next: { min: 22, mode: 'streetcar' } },
+          { id: 'd2d', name: 'The National WWII Museum', cat: 'Museum', icon: 'lucide:landmark', ll: [-90.0704, 29.9430], start: '14:25', end: '17:00', cost: 70, hours: 'Open 09:00–17:00', ev: ['one good museum'], book: 'GetYourGuide', next: { min: 24, mode: 'walk' } },
+          { id: 'd2e', name: 'Snug Harbor Jazz Bistro', cat: 'Live jazz', icon: 'lucide:music-4', ll: [-90.0575, 29.9646], start: '20:00', end: '21:30', cost: 80, hours: 'Sets 19:30 & 21:30', ev: ['live jazz', 'near base'], next: { min: 3, mode: 'walk' } },
+        ] },
+      { dow: 'Sun', date: 'Oct 18', theme: 'Mid-City art, Bywater evening', start: { min: 26, mode: 'streetcar' },
+        notes: ['Frenchmen Art Market skipped: it opens at 19:00, which collides with dinner.', 'Crescent Park added as a low-cost buffer between lunch and Bacchanal.'],
+        stops: [
+          { id: 'd3a', name: 'New Orleans Museum of Art', cat: 'Museum', icon: 'lucide:frame', ll: [-90.0934, 29.9865], start: '10:00', end: '12:00', cost: 40, hours: 'Tue–Sun 10:00–17:00', ev: ['art', 'quiet'], next: { min: 2, mode: 'walk' } },
+          { id: 'd3b', name: 'Besthoff Sculpture Garden', cat: 'Garden', icon: 'lucide:trees', ll: [-90.0922, 29.9853], start: '12:02', end: '12:45', cost: 0, hours: 'Open 10:00–17:00', ev: ['outdoors'], next: { min: 18, mode: 'streetcar' } },
+          { id: 'd3c', name: "Dooky Chase's Restaurant", cat: 'Lunch', icon: 'lucide:utensils', ll: [-90.0781, 29.9701], start: '13:05', end: '14:20', cost: 55, hours: 'Open 11:00–15:00', ev: ['creole food', 'history'], next: { min: 24, mode: 'streetcar' } },
+          { id: 'd3d', name: 'Crescent Park', cat: 'Riverfront park', icon: 'lucide:sunset', ll: [-90.0512, 29.9636], start: '14:45', end: '16:00', cost: 0, hours: 'Open 06:00–19:30', ev: ['quiet', 'riverfront'], next: { min: 14, mode: 'walk' } },
+          { id: 'd3e', name: 'Bacchanal Wine', cat: 'Wine & music', icon: 'lucide:wine', ll: [-90.0366, 29.9621], start: '16:15', end: '18:45', cost: 70, hours: 'Open 11:00–23:00', ev: ['live music', 'backyard'], next: { min: 22, mode: 'walk' } },
+          { id: 'd3f', name: 'The Spotted Cat Music Club', cat: 'Live jazz', icon: 'lucide:music-4', ll: [-90.0578, 29.9643], start: '20:30', end: '22:00', cost: 20, hours: 'Music from 14:00 daily', ev: ['live jazz'], next: { min: 2, mode: 'walk' } },
+        ] },
+      { dow: 'Mon', date: 'Oct 19', theme: 'Slow morning, then home', start: { min: 17, mode: 'walk' },
+        notes: ['New Orleans Jazz Museum dropped: closed Mondays.', 'Afternoon left open for your flight out of MSY.'],
+        stops: [
+          { id: 'd4a', name: "Elizabeth's", cat: 'Brunch', icon: 'lucide:egg-fried', ll: [-90.0394, 29.9609], start: '09:00', end: '10:15', cost: 48, hours: 'Open 08:00–14:30', ev: ['creole food'], next: { min: 18, mode: 'walk' } },
+          { id: 'd4b', name: 'Louisiana Music Factory', cat: 'Records', icon: 'lucide:disc-3', ll: [-90.0577, 29.9645], start: '10:35', end: '11:20', cost: 20, hours: 'Open 10:00–19:00', ev: ['live jazz'], next: { min: 22, mode: 'streetcar' } },
+          { id: 'd4c', name: 'Mardi Gras World', cat: 'Tour', icon: 'lucide:party-popper', ll: [-90.0620, 29.9395], start: '11:45', end: '13:15', cost: 44, hours: 'Tours 09:30–16:30', ev: ['only in New Orleans'], book: 'Viator', next: { min: 25, mode: 'streetcar' } },
+        ] },
+    ],
+    dropped: [
+      { name: 'Steamboat Natchez jazz dinner cruise', cost: 186, icon: 'lucide:ship', why: 'Lower value per dollar than Snug Harbor for the same night.' },
+      { name: 'Honey Island swamp tour', cost: 140, icon: 'lucide:trees', why: 'Needs a car; outside your walk + transit mode.' },
+      { name: 'New Orleans Jazz Museum', cost: 24, icon: 'lucide:music', why: 'Closed on Monday, the only free morning.' },
+    ],
+    why: "You'll base in the Faubourg Marigny, a quiet residential pocket two blocks from Frenchmen Street, so three of your four jazz nights end with a walk home of under five minutes. Friday stays in the Quarter around your Preservation Hall set, Saturday rides the streetcar uptown for the Garden District and ends the museum at closing, Sunday swaps crowds for Mid-City art and a Bywater backyard, and Monday keeps the afternoon clear for your flight. The total lands about $380 under your cap because the dinner cruise didn't earn its price.",
+  };
+
+  const BASIC_PLAN = [
+    ['Beignets at a café in the French Quarter', 'Walk around Jackson Square', 'Dinner at a Creole restaurant', 'Live jazz at Preservation Hall'],
+    ['Streetcar to the Garden District', 'Lunch in the Garden District', 'National WWII Museum', 'Jazz on Frenchmen Street'],
+    ['New Orleans Museum of Art and City Park', 'Explore the Bywater', 'Evening music club on Frenchmen Street'],
+    ['Brunch', 'Mardi Gras World', 'Head to the airport'],
+  ];
+
+  /* ---------------- helpers ---------------- */
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+  function circlePoly([lng, lat], km, n = 64) {
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const a = (i / n) * 2 * Math.PI;
+      pts.push([lng + (km / (111.32 * Math.cos(lat * Math.PI / 180))) * Math.cos(a), lat + (km / 110.57) * Math.sin(a)]);
+    }
+    return { type: 'Feature', geometry: { type: 'Polygon', coordinates: [pts] } };
+  }
+
+  /* map lives outside Alpine's reactive proxy */
+  let MAP = null, MARKERS = [], STYLE_I = 0;
+  const STYLES = [
+    { name: 'light', tiles: ['https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png', 'https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png'], attr: '© OpenStreetMap contributors © CARTO' },
+    { name: 'osm',   tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], attr: '© OpenStreetMap contributors' },
+  ];
+
+  /* ---------------- Alpine component ---------------- */
+  function waypoint() {
+    return {
+      screen: 'request',
+      crumbs: [{ key: 'request', label: 'Request' }, { key: 'progress', label: 'Planning' }, { key: 'result', label: 'Itinerary' }],
+      cities: CITIES, examples: EXAMPLES, guarantees: GUARANTEES, scenarios: SCENARIOS,
+      city: 'nola',
+      request: EXAMPLES[0].text,
+      scenario: 'full',
+
+      // progress
+      tripId: 'trp_8f3a2c', stages: [], feed: [], events: [], finished: false, fast: false, cancelled: false,
+      t0: 0, elapsed: 0, timer: null, readyNote: '', revising: false,
+
+      // result
+      trip: TRIP, basicPlan: BASIC_PLAN, mode: 'full',
+      tab: 'itinerary', day: 0, hot: null, hotel: 'h1', revision: '', justRevised: false,
+      tabs: [{ key: 'itinerary', label: 'Itinerary', icon: 'lucide:route' }, { key: 'stay', label: 'Stay', icon: 'lucide:bed-double' }, { key: 'budget', label: 'Budget', icon: 'lucide:wallet' }],
+      relaxOptions: [
+        { t: 'Raise budget to $820', d: 'Keeps the Marigny and all jazz nights.', icon: 'lucide:trending-up' },
+        { t: 'Stay in Mid-City', d: 'Cheaper base, ~35 min more transit a day.', icon: 'lucide:map-pinned' },
+        { t: 'Cut to 2 nights', d: 'Same base, trip ends Sunday.', icon: 'lucide:calendar-minus' },
+      ],
+      mapReady: false, mapError: '', toast: '', _toastT: null,
+
+      boot() {
+        this.resetStages();
+        this.$watch('screen', v => { if (v === 'result') this.$nextTick(() => this.ensureMap()); });
+      },
+
+      /* ---- computed ---- */
+      get crumbIndex() { return this.crumbs.findIndex(c => c.key === this.screen); },
+      get scenarioMeta() { return this.scenarios.find(s => s.key === this.scenario); },
+      get elapsedLabel() { const s = Math.floor(this.elapsed / 1000); return `00:${String(s).padStart(2, '0')}`; },
+      get currentDay() { return this.trip.days[this.day]; },
+      get chosenHotel() { return this.trip.hotels.find(h => h.id === this.hotel); },
+      get totalStops() { return this.trip.days.reduce((a, d) => a + d.stops.length, 0); },
+      get avgTransit() { return Math.round(this.trip.days.reduce((a, d) => a + this.dayTransit(d), 0) / this.trip.days.length); },
+      get budgetBreakdown() {
+        const food = /Breakfast|Lunch|Dinner|Brunch|Market/;
+        let f = 0, a = 0;
+        this.trip.days.forEach(d => d.stops.forEach(s => (food.test(s.cat) ? f += s.cost : a += s.cost)));
+        const lodging = this.chosenHotel.nightly * this.trip.nights;
+        return [
+          { k: 'Lodging', v: lodging, c: 'bg-coral', note: `${this.trip.nights} nights × ${this.money(this.chosenHotel.nightly)}` },
+          { k: 'Food & drink', v: f, c: 'bg-sea', note: 'for two' },
+          { k: 'Activities & music', v: a, c: 'bg-sun', note: 'tickets, covers' },
+          { k: 'Transit', v: 24, c: 'bg-ink', note: 'streetcar Jazzy Passes' },
+        ];
+      },
+      get totalCost() { return this.budgetBreakdown.reduce((a, b) => a + b.v, 0); },
+      get resultGuarantees() {
+        const v = this.mode === 'full';
+        return [{ t: 'hours respected', ok: true }, { t: 'real travel times', ok: true }, { t: 'under budget', ok: true }, { t: v ? 'live-verified' : 'not live-verified', ok: v }];
+      },
+
+      /* ---- utils ---- */
+      money(n) { return '$' + Math.round(n).toLocaleString(); },
+      modeIcon(m) { return m === 'streetcar' ? 'lucide:tram-front' : 'lucide:footprints'; },
+      dayTransit(d) { return d.start.min + d.stops.reduce((a, s) => a + s.next.min, 0); },
+      dayCost(d) { return d.stops.reduce((a, s) => a + s.cost, 0); },
+      gapAfter(i) {
+        const st = this.currentDay.stops; if (i >= st.length - 1) return 0;
+        return toMin(st[i + 1].start) - toMin(st[i].end) - st[i].next.min;
+      },
+      fmtGap(m) { const h = Math.floor(m / 60), r = m % 60; return (h ? h + 'h ' : '') + (r ? r + 'm' : ''); },
+      toastMsg(m) { this.toast = m; clearTimeout(this._toastT); this._toastT = setTimeout(() => this.toast = '', 2600); },
+      stamp() { return ((performance.now() - this.t0) / 1000).toFixed(1) + 's'; },
+
+      /* ---- navigation ---- */
+      goHome() { this.cancelled = true; clearInterval(this.timer); this.screen = 'request'; window.scrollTo({ top: 0 }); },
+      showResult() { this.screen = 'result'; window.scrollTo({ top: 0 }); },
+      setTab(t) { this.tab = t; this.drawMap(); },
+      setDay(i) { this.day = i; this.drawMap(); },
+      chooseHotel(h) { this.hotel = h.id; this.toastMsg(h.name + ' set as base · routes re-solved (mock)'); this.drawMap(); },
+
+      /* ---- simulated pipeline ---- */
+      resetStages() {
+        this.stages = STAGE_DEFS.map(s => ({ ...s, status: 'pending', summary: '', chips: [], ms: 0 }));
+        this.feed = []; this.events = []; this.finished = false; this.fast = false; this.cancelled = false; this.elapsed = 0;
+      },
+      submitTrip() {
+        this.revising = false; this.justRevised = false;
+        this.tripId = 'trp_' + Math.random().toString(16).slice(2, 8);
+        this.trip = { ...TRIP, id: this.tripId };
+        this.run(this.scenario);
+      },
+      submitRevision() {
+        if (!this.revision.trim()) return;
+        this.revising = true;
+        this.run('full', true);
+      },
+      rerunFull() { this.scenario = 'full'; this.run('full'); },
+      applyRelax(o) { this.toastMsg('Relaxed: ' + o.t); this.scenario = 'full'; this.run('full'); },
+      cancelRun() { this.cancelled = true; clearInterval(this.timer); this.toastMsg('Planning cancelled'); this.screen = 'request'; },
+
+      async wait(ms) { if (!this.fast) await sleep(ms); else await sleep(40); if (this.cancelled) throw new Error('cancelled'); },
+      log(text, icon = 'lucide:dot', tone = 'text-muted', kind = 'note') {
+        this.feed.push({ text, icon, tone, kind, t: this.stamp() });
+        this.$nextTick(() => { const el = this.$refs.feed; if (el) el.scrollTop = el.scrollHeight; });
+      },
+      tool(text) { this.log(text, 'lucide:terminal', 'text-sea', 'tool'); },
+      emit(stage, status, extra = {}) {
+        this.events.push({ id: this.events.length + 1, event: status === 'failed' ? 'failed' : (status === 'degraded' ? 'degraded' : 'stage'),
+          data: JSON.stringify({ trip_id: this.tripId, stage, status, t: this.stamp(), ...extra }) });
+      },
+      async stage(key, fn) {
+        const st = this.stages.find(s => s.key === key);
+        st.status = 'active'; const t = performance.now();
+        const res = await fn(st);
+        st.ms = performance.now() - t;
+        if (st.status === 'active') st.status = 'done';
+        this.emit(key, st.status, res || {});
+        return st.status;
+      },
+      skip(key, why) { const st = this.stages.find(s => s.key === key); st.status = 'skipped'; st.summary = why; },
+
+      async run(sc, isRevision = false) {
+        this.resetStages();
+        this.screen = 'progress'; window.scrollTo({ top: 0 });
+        this.t0 = performance.now();
+        clearInterval(this.timer);
+        this.timer = setInterval(() => this.elapsed = performance.now() - this.t0, 200);
+        try {
+          await this.wait(500);
+          this.log(isRevision ? 'Revision accepted · re-planning against the same snapshot' : 'Job <b>plan_trip</b> picked up by worker-1 (Procrastinate)', 'lucide:inbox', 'text-ink');
+
+          await this.stage('parsed', async st => {
+            await this.wait(700);
+            this.tool('llm.parse(request) → TripConstraints');
+            await this.wait(700);
+            this.log('Validated with Pydantic on first try', 'lucide:check', 'text-moss');
+            st.summary = isRevision ? 'Day 2: start after 10:00, fewer stops' : '4 days · 2 travelers · $1,800 cap · walk + transit';
+            st.chips = isRevision ? ['day_2.start ≥ 10:00', 'pace: slow'] : ['live jazz', 'creole food', 'museum', 'must: Preservation Hall', 'lodging.noise ≥ 0.7'];
+            return { interests: 3 };
+          });
+
+          if (sc === 'basic') {
+            await this.stage('retrieved', async st => {
+              this.tool('search_places(q="live jazz club", near="Frenchmen St", r=1500m)');
+              await this.wait(1100);
+              this.log('Database connection refused (3 attempts)', 'lucide:database-zap', 'text-coral');
+              st.status = 'failed'; st.summary = 'Retrieval failed: database unavailable';
+              return { reason: 'db_unavailable' };
+            });
+            this.skip('verified', 'Skipped: nothing to verify'); this.skip('solved', 'Skipped: no candidates to solve');
+            await this.stage('rendered', async st => {
+              this.log('Falling back to <b>basic mode</b>: one LLM call, no retrieval or solving', 'lucide:life-buoy', 'text-coral');
+              await this.wait(1200);
+              st.summary = 'Basic itinerary written, clearly labeled';
+              return { mode: 'basic' };
+            });
+            return this.finish('basic', 'Basic mode: unverified plan with a banner.');
+          }
+
+          await this.stage('retrieved', async st => {
+            const qs = [
+              ['search_places(q="live jazz club", near="Frenchmen St", r=1500m)', 34],
+              ['search_places(q="creole restaurant", cats=[restaurant], r=3km)', 41],
+              ['search_places(q="art or history museum", r=6km)', 12],
+              ['search_places(q="quiet guesthouse", aspects.noise≥0.7)', 18],
+              ['search_places(q="breakfast café", near=cluster_1, r=800m)', 22],
+            ];
+            for (const [q, n] of qs) { this.tool(q); await this.wait(520); this.log(`${n} candidates`, 'lucide:corner-down-right', 'text-muted'); }
+            this.log('De-duplicated by place id → <b>112 candidates</b> (~28 per day)', 'lucide:filter', 'text-ink');
+            st.summary = '5 hybrid queries · 112 unique candidates';
+            st.chips = ['pgvector', 'PostGIS ST_DWithin', 'aspect filters'];
+            return { candidates: 112 };
+          });
+
+          await this.stage('verified', async st => {
+            this.tool('verify_places(38 candidates) · places_api + web');
+            await this.wait(900);
+            if (sc === 'degraded') {
+              this.log('Provider timeout after 5s (×3) · circuit breaker open', 'lucide:plug-zap', 'text-sun');
+              await this.wait(500);
+              st.status = 'degraded'; st.summary = 'Skipped: provider timed out, using snapshot hours';
+              return { reason: 'verification_timeout' };
+            }
+            this.log('35 confirmed · hours match snapshot', 'lucide:shield-check', 'text-moss');
+            await this.wait(500);
+            this.log('Magazine St: 1 low-confidence source → <b>flag</b>, not changed', 'lucide:flag', 'text-sun');
+            await this.wait(450);
+            this.log('Jazz Museum: closed Mondays → exceptions row written', 'lucide:pencil-line', 'text-sea');
+            st.summary = '38 checked · 1 exception applied · 1 flagged';
+            st.chips = ['concurrency 5', 'isolated extractor', 'no injections found'];
+            return { checked: 38, applied: 1, flagged: 1 };
+          });
+
+          const solved = await this.stage('solved', async st => {
+            this.tool('stay_area.tier1(5 clusters, 24 hotels)');
+            await this.wait(600);
+            this.tool('stay_area.tier2(top 12 hotels, parallel full solve)');
+            await this.wait(800);
+            if (sc === 'infeasible') {
+              this.tool('budget.pack(cap=$600)');
+              await this.wait(500);
+              this.log('INFEASIBLE · binding constraint: <b>budget</b> (short ~$210)', 'lucide:octagon-alert', 'text-coral');
+              st.status = 'failed'; st.summary = 'No feasible plan: budget is the binding constraint';
+              return { binding_constraint: 'budget', shortfall_cents: 21000 };
+            }
+            this.log('Marigny wins · saves ~48 min/day vs CBD', 'lucide:trophy', 'text-coral');
+            for (let d = 1; d <= 4; d++) { this.tool(`routing.solve(day=${d}, time_limit=10s)`); await this.wait(280); }
+            this.tool('budget.pack(cap=$1,800) · dropped 3');
+            await this.wait(400);
+            st.summary = 'Base: Marigny · 4 routes · $1,417 of $1,800';
+            st.chips = ['OR-Tools VRPTW', 'knapsack', '0 violations'];
+            return { base: 'marigny' };
+          });
+
+          if (solved === 'failed') {
+            this.skip('rendered', 'Skipped: explaining the infeasibility instead');
+            return this.finish('infeasible', 'No feasible plan. We\'ll show why.');
+          }
+
+          await this.stage('rendered', async st => {
+            this.tool('llm.explain(plan) · 312 tokens');
+            await this.wait(600);
+            this.tool('build_links(4 hotels, 6 activities) · Stay22, Viator');
+            await this.wait(500);
+            st.summary = 'Explanation + booking links ready';
+            return { mode: sc === 'degraded' ? 'degraded' : 'full' };
+          });
+
+          this.finish(sc === 'degraded' ? 'degraded' : 'full', isRevision ? 'Revision applied.' : (sc === 'degraded' ? 'Solved, but not live-verified.' : 'All stops open on arrival, under budget.'), isRevision);
+        } catch (e) { /* cancelled */ }
+      },
+
+      async finish(mode, note, isRevision = false) {
+        clearInterval(this.timer);
+        this.finished = true; this.readyNote = note; this.mode = mode;
+        this.events.push({ id: this.events.length + 1, event: 'done', data: JSON.stringify({ trip_id: this.tripId, mode }) });
+        this.log('Stream closed · job reached terminal state', 'lucide:flag-triangle-right', 'text-ink');
+        if (isRevision) { this.revision = ''; this.revising = false; this.justRevised = true; }
+        if (this.fast || mode === 'infeasible') { await sleep(500); if (!this.cancelled) this.showResult(); }
+      },
+
+      /* ---- map ---- */
+      ensureMap() {
+        if (this.mode === 'basic' || this.mode === 'infeasible') return;
+        if (MAP) { MAP.resize(); this.drawMap(); return; }
+        if (typeof maplibregl === 'undefined') { this.mapError = 'Map library failed to load (offline?)'; return; }
+        const s = STYLES[STYLE_I];
+        MAP = new maplibregl.Map({
+          container: 'map',
+          style: { version: 8, sources: { base: { type: 'raster', tiles: s.tiles, tileSize: 256, attribution: s.attr } }, layers: [{ id: 'base', type: 'raster', source: 'base', paint: { 'raster-saturation': -0.25 } }] },
+          center: [-90.066, 29.957], zoom: 13.2, attributionControl: { compact: true },
+        });
+        MAP.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+        MAP.on('load', () => {
+          MAP.addSource('stay', { type: 'geojson', data: circlePoly(this.trip.stay.center, this.trip.stay.radiusKm) });
+          MAP.addLayer({ id: 'stay-fill', type: 'fill', source: 'stay', paint: { 'fill-color': '#E0592A', 'fill-opacity': 0.12 } });
+          MAP.addLayer({ id: 'stay-line', type: 'line', source: 'stay', paint: { 'line-color': '#E0592A', 'line-width': 2, 'line-dasharray': [2, 2] } });
+          MAP.addSource('route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+          MAP.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#FFFCF6', 'line-width': 7 } });
+          MAP.addLayer({ id: 'route-line', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#13213C', 'line-width': 3, 'line-dasharray': [1.5, 1.8] } });
+          this.mapReady = true;
+          this.drawMap();
+        });
+        MAP.on('error', () => { if (!this.mapReady) this.mapError = 'Map tiles unavailable'; });
+      },
+      toggleStyle() {
+        if (!MAP) return;
+        STYLE_I = (STYLE_I + 1) % STYLES.length;
+        const src = MAP.getSource('base');
+        if (src && src.setTiles) src.setTiles(STYLES[STYLE_I].tiles);
+        this.toastMsg('Basemap: ' + STYLES[STYLE_I].name);
+      },
+      drawMap() {
+        if (!MAP || !this.mapReady) return;
+        MARKERS.forEach(m => m.remove()); MARKERS = [];
+        const bounds = new maplibregl.LngLatBounds();
+        const addHotel = (h, i, alt) => {
+          const el = document.createElement('div');
+          el.className = 'wp-hotel' + (alt ? ' is-alt' : ''); el.dataset.id = h.id;
+          el.innerHTML = `<span>H${i + 1}</span>`;
+          el.addEventListener('click', () => { this.tab = 'stay'; this.drawMap(); });
+          const m = new maplibregl.Marker({ element: el }).setLngLat(h.ll)
+            .setPopup(new maplibregl.Popup({ offset: 22, closeButton: false }).setHTML(`<b>${h.name}</b><br><span style="color:#7A7263;font-size:12px">${h.area} · ${h.price}/night · ${h.transit} min/day</span>`))
+            .addTo(MAP);
+          MARKERS.push(m); bounds.extend(h.ll);
+        };
+
+        if (this.tab === 'stay') {
+          this.trip.hotels.forEach((h, i) => addHotel(h, i, h.id !== this.hotel));
+          MAP.getSource('route').setData({ type: 'FeatureCollection', features: [] });
+        } else {
+          const h = this.chosenHotel; const hi = this.trip.hotels.indexOf(h);
+          addHotel(h, hi, false);
+          const d = this.currentDay;
+          d.stops.forEach((s, i) => {
+            const el = document.createElement('div');
+            el.className = 'wp-pin'; el.dataset.id = s.id; el.textContent = i + 1;
+            el.addEventListener('mouseenter', () => this.hot = s.id);
+            el.addEventListener('mouseleave', () => this.hot = null);
+            const m = new maplibregl.Marker({ element: el }).setLngLat(s.ll)
+              .setPopup(new maplibregl.Popup({ offset: 18, closeButton: false }).setHTML(`<b>${s.name}</b><br><span style="color:#7A7263;font-size:12px">${s.start}–${s.end} · ${s.cat}</span>`))
+              .addTo(MAP);
+            MARKERS.push(m); bounds.extend(s.ll);
+          });
+          const coords = [h.ll, ...d.stops.map(s => s.ll), h.ll];
+          MAP.getSource('route').setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: coords } });
+        }
+        MAP.fitBounds(bounds, { padding: { top: 130, bottom: 110, left: 60, right: 60 }, maxZoom: 15.5, duration: 700 });
+        this._bounds = bounds;
+      },
+      fitAll() { if (MAP && this._bounds) MAP.fitBounds(this._bounds, { padding: 90, maxZoom: 15.5, duration: 600 }); },
+      highlight(id) { document.querySelectorAll('.wp-pin, .wp-hotel').forEach(el => el.classList.toggle('is-hot', el.dataset.id === id)); },
+      focusStop(s) {
+        if (!MAP) return;
+        MAP.flyTo({ center: s.ll, zoom: 15.6, duration: 700 });
+        const m = MARKERS.find(m => m.getElement().dataset.id === s.id);
+        if (m) { MARKERS.forEach(x => x.getPopup() && x.getPopup().remove()); m.togglePopup(); }
+      },
+    };
+  }
+  </script>
+</body>
+</html>
