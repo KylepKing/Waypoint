@@ -3,7 +3,7 @@
 Decisions that shape the schema, the Docker files, or the licence footing. Recorded with rationale so a
 future change is a deliberate reversal rather than a rediscovery.
 
-Decided 2026-09-29. Supersedes §0 of `SETUP-CHECKLIST.md`.
+Decided 2026-09-29. Supersedes §0 of `SETUP-CHECKLIST.md`. Decision 5 revised 2026-10-13 (OpenRouter).
 
 | # | Decision | Choice |
 |---|---|---|
@@ -11,7 +11,7 @@ Decided 2026-09-29. Supersedes §0 of `SETUP-CHECKLIST.md`.
 | 2 | Embeddings | Local `sentence-transformers` / `BAAI/bge-base-en-v1.5`, **768 dims** |
 | 3 | City #1 | New Orleans (Louisiana extract) |
 | 4 | Aspect data | Wikivoyage prose + OSM tags only — **no Yelp** |
-| 5 | Models | `claude-opus-5` primary, `claude-haiku-4-5` for extraction |
+| 5 | Models | `anthropic/claude-opus-5` primary, `anthropic/claude-haiku-4.5` for extraction — **via OpenRouter** |
 | 6 | Frontend | Port `index.html` to React + Vite + Tailwind + TanStack Query |
 | 7 | Map tiles | CARTO for dev, behind `VITE_MAP_TILE_URL`; provider chosen at launch |
 
@@ -128,29 +128,54 @@ the spec intended anyway.
 
 ---
 
-## 5. Models — Opus 5 primary, Haiku 4.5 for extraction
+## 5. Models — Opus 5 primary, Haiku 4.5 for extraction, via OpenRouter
 
-| Role | Model | Where |
+Revised 2026-10-13: the models are unchanged, but they are now reached through **OpenRouter** rather than
+the Anthropic API directly. One key (`OPENROUTER_API_KEY`), one base URL (`LLM_BASE_URL`).
+
+| Role | Model (OpenRouter slug) | Where |
 |---|---|---|
-| Constraint parsing, agent tool loop, explanation render | `claude-opus-5` | `harness/`, `llm/gateway.py` |
-| Isolated verification extractor | `claude-haiku-4-5` | `llm/extraction.py` |
-| Wikivoyage prose → clean per-place `description` | `claude-haiku-4-5` via **Batch API** | `pipeline/ingest_wikivoyage.py` |
+| Constraint parsing, agent tool loop, explanation render | `anthropic/claude-opus-5` | `harness/`, `llm/gateway.py` |
+| Isolated verification extractor | `anthropic/claude-haiku-4.5` | `llm/extraction.py` |
+| Wikivoyage prose → clean per-place `description` | `anthropic/claude-haiku-4.5:batch` | `pipeline/ingest_wikivoyage.py` |
+
+**What the switch changes:**
+- **Slugs are not Anthropic model IDs.** They carry a vendor prefix and use a dot in the version:
+  `anthropic/claude-haiku-4.5`, not `claude-haiku-4-5`. The old IDs 404 on OpenRouter.
+- **The wire format is OpenAI-style Chat Completions** (`POST {LLM_BASE_URL}/chat/completions`), not the
+  Anthropic Messages API. `llm/gateway.py` talks to it with the `openai` SDK pointed at `LLM_BASE_URL` (or
+  plain `httpx`) — the `anthropic` SDK is not a dependency. Tool definitions, tool-call messages and the
+  usage block all follow the OpenAI shapes.
+- **Pin the upstream.** OpenRouter may serve an Anthropic model from Anthropic, Bedrock or Vertex. Send
+  `provider: {only: ["anthropic"]}` (driven by `OPENROUTER_PROVIDER_ONLY`) so behaviour, caching and eval
+  results don't vary with routing.
+- This keeps decision 1 intact: the gateway is still the only module that knows the vendor, and
+  `LLM_PROVIDER` leaves room for a direct-Anthropic implementation later.
 
 **Notes:**
-- Opus 5 calls: `thinking: {type: "adaptive"}`. `budget_tokens` is rejected with a 400 on Opus 5 — don't
-  carry that pattern in from older code. Tune depth with `output_config: {effort: ...}` instead.
-- Haiku 4.5 still uses the older `{type: "enabled", budget_tokens: N}` form, but the extractor needs no
-  thinking at all — it's schema-constrained extraction. Leave it off.
+- Opus 5 calls: tune thinking depth with OpenRouter's unified `reasoning: {effort: ...}` parameter. The
+  native Anthropic fields (`thinking`, `output_config`) belong to the Messages API and are not what this
+  endpoint takes. Don't send `temperature`, `top_p` or `top_k` to Opus 5 — OpenRouter's catalogue does not
+  list them as supported for it.
+- Haiku 4.5: the extractor needs no thinking at all — it's schema-constrained extraction. Omit `reasoning`.
 - The verification extractor is the **highest-volume call in the system** (20–30 pages per request, per
   decision in the spec to verify the whole candidate set). Haiku there is the single biggest cost lever
   you have.
 - **Prompt caching** on the agent loop: the tool schemas and system prompt never change between requests,
-  so cache that prefix and keep per-request content after the last breakpoint. Verify it's working via
-  `usage.cache_read_input_tokens` — if that's zero across runs, something volatile leaked into the prefix.
-- The offline Wikivoyage description pass goes through the **Message Batches API** at 50% off. It's an
-  offline CLI, so latency is irrelevant and there is no reason to pay full price.
-- Structured output: use `output_config: {format: {...}}`, and `strict: true` on tool definitions. Assistant
-  prefill is removed on both models — it returns a 400, so don't reach for it to force JSON shape.
+  so cache that prefix and keep per-request content after the last breakpoint. Through OpenRouter that is a
+  `cache_control: {type: "ephemeral"}` marker on the content block that ends the stable prefix. Verify it's
+  working via `usage.prompt_tokens_details.cached_tokens` — if that's zero across runs, something volatile
+  leaked into the prefix (or the request was routed to a different upstream; see the pin above).
+- The offline Wikivoyage description pass uses the **`:batch` variant** of the model, listed at 50% of the
+  normal price. It's an offline CLI, so latency is irrelevant and there is no reason to pay full price.
+  **[VERIFY]** the batch request/response flow in OpenRouter's docs before writing the CLI — the slug and
+  price are confirmed from the catalogue, the mechanics are not. Fallback is the plain slug at full price.
+- Structured output: `response_format: {type: "json_schema", json_schema: {strict: true, schema: ...}}`,
+  and `strict: true` on tool (function) definitions. Don't use assistant prefill to force JSON shape.
+- **Budget:** each response's `usage` block reports the call's `cost` in USD — that is what
+  `LLM_MONTHLY_BUDGET_USD` accumulates. OpenRouter is prepaid: an exhausted balance or per-key limit comes
+  back as **HTTP 402**, which the gateway must treat as non-retryable and must not count toward the
+  circuit breaker's "dependency is down" logic.
 
 ---
 
@@ -190,6 +215,8 @@ Apply these when writing Phase 1 and Phase 2 code:
 3. New `osm_features` table (geometry + kind + GiST index) written by `ingest_osm.py`
 4. `pipeline/aspects.py` becomes SQL over PostGIS, not an LLM batch job
 5. No Yelp anywhere — remove it from the stack table, the data downloads, and the attribution list
-6. `pipeline/ingest_wikivoyage.py` gains a Haiku Batch API description-cleanup pass
+6. `pipeline/ingest_wikivoyage.py` gains a Haiku description-cleanup pass on the `:batch` model variant
 7. Add the `trip_events` table (see `SETUP-CHECKLIST.md` §5) — needed for `Last-Event-ID` SSE resume
 8. bge query/document prefix asymmetry handled in `retrieval/queries.py`
+9. LLM calls go through OpenRouter (`OPENROUTER_API_KEY`, `LLM_BASE_URL`) using the Chat Completions
+   format — the spec's "Anthropic or OpenAI API" row becomes OpenRouter

@@ -80,7 +80,7 @@ Each stage takes a typed input, returns a typed output, emits a progress event, 
 | OSRM (self-hosted, Docker) | Walking travel-time matrices | `/table` endpoint returns a full matrix in one call |
 | OR-Tools | Routing solver and knapsack | `pywrapcp` routing library, not raw CP-SAT |
 | scikit-learn | Clustering stops for the stay-area optimizer | KMeans or DBSCAN |
-| Anthropic or OpenAI API | Parsing, retrieval decisions, extraction, explanation | Accessed only through the LLM gateway module |
+| OpenRouter (Anthropic models) | Parsing, retrieval decisions, extraction, explanation | Accessed only through the LLM gateway module |
 | sentence-transformers or a hosted embedding API | Place embeddings | Whichever, but record the model name per row |
 
 ### Verification and links

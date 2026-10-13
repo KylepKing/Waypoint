@@ -19,11 +19,11 @@ Locked on 2026-09-29. Full rationale and the resulting schema deltas are in **[D
 | 2 | Embeddings | Local `sentence-transformers` / `BAAI/bge-base-en-v1.5`, **768 dims** |
 | 3 | City #1 | New Orleans (Louisiana extract, `America/Chicago`) |
 | 4 | Aspect data | Wikivoyage prose + OSM tags only — **no Yelp**; aspects computed in PostGIS |
-| 5 | Models | `claude-opus-5` primary, `claude-haiku-4-5` for extraction |
+| 5 | Models | `anthropic/claude-opus-5` primary, `anthropic/claude-haiku-4.5` for extraction — **via OpenRouter** |
 | 6 | Frontend | Port `index.html` to React + Vite + Tailwind + TanStack Query at Phase 9 |
 | 7 | Map tiles | CARTO for dev, behind `VITE_MAP_TILE_URL`; provider chosen at launch |
 
-**Eight deltas to the spec follow from these** — see the end of `DECISIONS.md`. The load-bearing ones:
+**Nine deltas to the spec follow from these** — see the end of `DECISIONS.md`. The load-bearing ones:
 `vector(768)` not `vector(1536)`; a new `osm_features` table; `aspects.py` becomes SQL rather than an LLM
 job; `place_aspects` loses `review_count` and the `cleanliness` aspect; no Yelp anywhere.
 
@@ -88,7 +88,7 @@ Start the **[LEAD]** rows in week one — affiliate approvals take days to weeks
 
 | # | Service | Needed for | Phase | Notes |
 |---|---|---|---|---|
-| 1 | **Anthropic Console** | All LLM calls via `llm/gateway.py` | P6 | Create an API key, set a **monthly spend limit**, and make a separate workspace for Waypoint so eval runs are attributable. `ANTHROPIC_API_KEY`. |
+| 1 | **OpenRouter** | All LLM calls via `llm/gateway.py` | P6 | Create an API key **dedicated to Waypoint** with a **credit limit** on the key, so eval runs are attributable and capped. Prepaid: load credits before the first call. `OPENROUTER_API_KEY`. No Anthropic Console account needed. |
 | 2 | **Google Cloud project** | Places API (New) — authoritative hours + business status | P8 | Enable *Places API (New)* only. Create a credential **restricted by API**, not an unrestricted key. Billing card required. **[VERIFY]** per-SKU pricing and the current free monthly call allowance in the console — Google restructured this in 2025, so older "$200 credit" guidance is stale. Set a **budget alert**. |
 | 3 | **Brave Search API** | General web verification (closures, renovations, events) | P8 | Free tier is small (~2k queries/month, 1 q/s) and needs a card on file. **[VERIFY]**. Alternatives behind the same `VerificationProvider` interface: **Tavily** (generous free tier, good fit here) or **Exa**. Start with Tavily if Brave's rate limit bites. |
 | 4 | **Stay22** (Allez) | Hotel affiliate deep links | P9 **[LEAD]** | Partner signup gives you an **AID**. Allez links are built from a URL so there's no API key, but you can't build links without the AID. Apply now. |
@@ -98,9 +98,9 @@ Start the **[LEAD]** rows in week one — affiliate approvals take days to weeks
 | 8 | **Langfuse** (optional) | LLM tracing, latency, token cost | P6 | Cloud free tier is plenty, or self-host as a 4th compose service. Worth having before Phase 10 — it's where your cost-per-plan metric comes from. |
 | 9 | **Map tile provider** | Production basemap | Launch | Deferred by decision 7. CARTO needs no account for dev. |
 | 10 | ~~Embedding provider~~ | — | — | **Not needed.** Decision 2 is local, so no key and no vendor. |
-| 11 | **GitHub repo + Actions** | CI running the eval suite | P4 | Push this repo to GitHub. Actions free tier covers it. Keys as repo secrets, and give CI a **separate, spend-limited** Anthropic key. |
+| 11 | **GitHub repo + Actions** | CI running the eval suite | P4 | Push this repo to GitHub. Actions free tier covers it. Keys as repo secrets, and give CI a **separate, credit-limited** OpenRouter key. |
 
-Net: **one key required to start** (Anthropic), two more before Phase 8 (Google Places, Tavily-or-Brave),
+Net: **one key required to start** (OpenRouter), two more before Phase 8 (Google Places, Tavily-or-Brave),
 and three affiliate applications whose only cost is lead time.
 
 **Key hygiene, do it once:** every key above lives in `.env` only, is read exclusively through
@@ -221,10 +221,14 @@ ENV=local                        # local | ci | prod
 LOG_LEVEL=INFO
 DATABASE_URL=postgresql+psycopg://waypoint:waypoint@db:5432/waypoint
 
-# --- LLM ---
-ANTHROPIC_API_KEY=
-LLM_MODEL_PRIMARY=claude-opus-5
-LLM_MODEL_CHEAP=claude-haiku-4-5
+# --- LLM (Anthropic models, reached through OpenRouter) ---
+LLM_PROVIDER=openrouter          # openrouter | anthropic  (interface kept; only openrouter implemented)
+OPENROUTER_API_KEY=
+LLM_BASE_URL=https://openrouter.ai/api/v1
+OPENROUTER_PROVIDER_ONLY=anthropic   # pin the upstream; unset lets OpenRouter route to Bedrock/Vertex too
+LLM_MODEL_PRIMARY=anthropic/claude-opus-5
+LLM_MODEL_CHEAP=anthropic/claude-haiku-4.5
+LLM_MODEL_BATCH=anthropic/claude-haiku-4.5:batch   # offline Wikivoyage pass, 50% off
 LLM_MAX_RETRIES=3
 LLM_TIMEOUT_SECONDS=60
 LLM_MONTHLY_BUDGET_USD=100       # gateway refuses calls past this; cheap insurance
@@ -340,7 +344,7 @@ VITE_MAP_TILE_ATTRIBUTION=
 
 | Item | Dev estimate | Notes |
 |---|---|---|
-| Anthropic API | $20–80/mo | Dominated by eval runs (3 arms × ~40 requests). Opus 5 is $5/$25 per MTok, Haiku 4.5 $1/$5. Use the **Batch API** (50% off) for the offline aspect pass, and **prompt caching** on the agent loop's stable system+tools prefix — a large win here, since the tool schemas never change between requests. |
+| LLM (OpenRouter) | $20–80/mo | Dominated by eval runs (3 arms × ~40 requests). OpenRouter lists Opus 5 at $5/$25 per MTok and Haiku 4.5 at $1/$5 — the same as Anthropic direct — but charges a fee (~5.5%) when you buy credits. Use the **`:batch` model variant** (50% off) for the offline Wikivoyage description pass, and **prompt caching** on the agent loop's stable system+tools prefix — a large win here, since the tool schemas never change between requests. |
 | Google Places | $0–40/mo | Verification hits it per *candidate*, not per final stop, so it scales with retrieval width. Cache aggressively (the TTL is already in the config). The free monthly allowance may cover dev entirely. |
 | Web search | $0 | Tavily/Brave free tiers suffice for dev. |
 | Embeddings | $0 local / ~$1 hosted | One-time per city, a few thousand rows. |
@@ -348,7 +352,7 @@ VITE_MAP_TILE_ATTRIBUTION=
 | Langfuse | $0 | Free tier. |
 | Hosting | $0 | Local Docker until Phase 10. |
 
-Set a hard spend limit on the Anthropic key and a budget alert on the GCP project **before** the first eval run.
+Set a credit limit on the OpenRouter key and a budget alert on the GCP project **before** the first eval run.
 An eval loop with a bug in it is how people discover overnight bills.
 
 ---
@@ -383,7 +387,7 @@ you reach the relevant phase.
 Decisions are settled, so this is now unblocked end to end.
 
 1. Install Python 3.12, `uv`, Docker Desktop + WSL2. Raise Docker's memory limit to ≥8GB.
-2. Create the Anthropic key with a monthly spend limit. That's the only key Phase 1 needs.
+2. Create the OpenRouter key with a credit limit and paste it into `.env`. That's the only key Phase 1 needs.
 3. Start the three **[LEAD]** affiliate applications (Stay22, Viator, GetYourGuide) — do this today, they
    cost nothing to have waiting and they gate Phase 9.
 4. Write `docker/postgres/Dockerfile`, `docker-compose.yml` (db + api), `pyproject.toml`, `config.py`,
