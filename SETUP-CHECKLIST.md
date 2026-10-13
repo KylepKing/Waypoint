@@ -112,10 +112,11 @@ and three affiliate applications whose only cost is lead time.
 
 Two downloads, both free and unauthenticated. No forms, no licence acceptance.
 
-- [ ] **[P2] Geofabrik OSM extract** — `north-america/us/louisiana-latest.osm.pbf` (~250MB).
-      Record the download date; it becomes `cities.snapshot_date`.
-- [ ] **[P2] Wikivoyage dump** — `enwikivoyage-latest-pages-articles.xml.bz2` from `dumps.wikimedia.org`
-      (~100MB). Wikidata is only needed if you want coordinates/IDs Wikivoyage lacks; defer it.
+- [x] **[P2] Geofabrik OSM extract** — `north-america/us/louisiana-latest.osm.pbf` (140MB), in `data/raw/`.
+      Downloaded **2026-10-13** — this is `cities.snapshot_date`. MD5 checked against Geofabrik's.
+- [x] **[P2] Wikivoyage dump** — `enwikivoyage-latest-pages-articles.xml.bz2` from `dumps.wikimedia.org`
+      (125MB, dump `20261001`), in `data/raw/`. Downloaded 2026-10-13, MD5 checked. Wikidata is only needed
+      if you want coordinates/IDs Wikivoyage lacks; defer it.
 - [ ] **[P2] Retain two extra OSM layers during ingest** (per decision 4): all POI nodes in the bbox, and
       `highway` geometry for {motorway, trunk, primary, secondary, footway, pedestrian}. These feed the
       computed `walkability` and `noise` aspects. The spec's `ingest_osm.py` throws both away — don't.
