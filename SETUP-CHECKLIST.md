@@ -147,7 +147,7 @@ Four services: `db`, `api`, `worker`, `osrm`.
 
 ### 4b. OSRM
 
-- [ ] **[P2] Three prep commands, run once per city, then `osrm-routed` serves the result.** Use the
+- [x] **[P2] Three prep commands, run once per city, then `osrm-routed` serves the result.** Use the
       **foot profile** — the spec's travel mode is walking:
       ```
       osrm-extract   -p /opt/foot.lua  /data/louisiana-latest.osm.pbf
@@ -156,11 +156,15 @@ Four services: `db`, `api`, `worker`, `osrm`.
       osrm-routed    --algorithm mld  /data/louisiana-latest.osrm
       ```
       The profile must match across all four steps or you get a cryptic mismatch error.
-- [ ] **[P2] Pass `--max-table-size`.** `osrm-routed` caps the `/table` endpoint at **100 coordinates** by
+      Done in `docker/osrm/prepare.sh` (osrm-backend v6.0.0, foot profile). Louisiana takes a few
+      minutes and produces ~730MB in `data/osrm/`.
+- [x] **[P2] Pass `--max-table-size`.** `osrm-routed` caps the `/table` endpoint at **100 coordinates** by
       default and returns a 400 above that. Your candidate sets will exceed it. Use
       `osrm-routed --algorithm mld --max-table-size 1000 /data/....osrm`. Missing this will cost you an afternoon.
-- [ ] **[P2] Script the prep as a one-shot compose profile or Makefile target**, not hand-typed commands —
+      Set to 1000 on the `osrm` service; `matrix.py` also tiles larger sets under the cap.
+- [x] **[P2] Script the prep as a one-shot compose profile or Makefile target**, not hand-typed commands —
       you will redo it for city #2.
+      `docker compose run --rm osrm-prepare louisiana-latest`.
 
 ### 4c. API + worker
 
