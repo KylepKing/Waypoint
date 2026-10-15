@@ -1,0 +1,29 @@
+# Runs the checks inside the `dev` container, so they behave the same on every machine (and are
+# not blocked by Windows Smart App Control, which refuses to load mypy's and SQLAlchemy's compiled
+# modules on the host).
+# Install once with: uv run python -m pre_commit install
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: docker compose run --rm -T dev ruff check --fix
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format
+        entry: docker compose run --rm -T dev ruff format
+        language: system
+        types: [python]
+      - id: mypy
+        name: mypy
+        entry: docker compose run --rm -T dev mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: import-linter
+        name: import-linter
+        entry: docker compose run --rm -T dev lint-imports
+        language: system
+        types: [python]
+        pass_filenames: false

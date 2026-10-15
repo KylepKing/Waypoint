@@ -1,0 +1,19 @@
+# Keep the build context small and secret-free. data/ alone is hundreds of MB.
+.git
+.env
+.env.*
+data/
+.venv/
+**/__pycache__/
+*.py[cod]
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+tests/
+eval/
+frontend/
+node_modules/
+index.html
+*.md
