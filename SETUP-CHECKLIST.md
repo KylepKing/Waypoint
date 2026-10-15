@@ -117,9 +117,10 @@ Two downloads, both free and unauthenticated. No forms, no licence acceptance.
 - [x] **[P2] Wikivoyage dump** — `enwikivoyage-latest-pages-articles.xml.bz2` from `dumps.wikimedia.org`
       (125MB, dump `20261001`), in `data/raw/`. Downloaded 2026-10-13, MD5 checked. Wikidata is only needed
       if you want coordinates/IDs Wikivoyage lacks; defer it.
-- [ ] **[P2] Retain two extra OSM layers during ingest** (per decision 4): all POI nodes in the bbox, and
+- [x] **[P2] Retain two extra OSM layers during ingest** (per decision 4): all POI nodes in the bbox, and
       `highway` geometry for {motorway, trunk, primary, secondary, footway, pedestrian}. These feed the
       computed `walkability` and `noise` aspects. The spec's `ingest_osm.py` throws both away — don't.
+      Done: `osm_features` holds POIs, bars, major roads and footways inside the boundary.
 - [ ] **[P2] Decide a `data/` layout and gitignore it.** `data/raw/`, `data/processed/`, `data/osrm/`.
       Nothing under `data/` is ever committed.
 - [ ] **[P2] Decide where `snapshot_date` comes from** — one date per city per ingest run, stamped on `cities`
@@ -146,7 +147,7 @@ Four services: `db`, `api`, `worker`, `osrm`.
 
 ### 4b. OSRM
 
-- [ ] **[P2] Three prep commands, run once per city, then `osrm-routed` serves the result.** Use the
+- [x] **[P2] Three prep commands, run once per city, then `osrm-routed` serves the result.** Use the
       **foot profile** — the spec's travel mode is walking:
       ```
       osrm-extract   -p /opt/foot.lua  /data/louisiana-latest.osm.pbf
@@ -155,11 +156,15 @@ Four services: `db`, `api`, `worker`, `osrm`.
       osrm-routed    --algorithm mld  /data/louisiana-latest.osrm
       ```
       The profile must match across all four steps or you get a cryptic mismatch error.
-- [ ] **[P2] Pass `--max-table-size`.** `osrm-routed` caps the `/table` endpoint at **100 coordinates** by
+      Done in `docker/osrm/prepare.sh` (osrm-backend v6.0.0, foot profile). Louisiana takes a few
+      minutes and produces ~730MB in `data/osrm/`.
+- [x] **[P2] Pass `--max-table-size`.** `osrm-routed` caps the `/table` endpoint at **100 coordinates** by
       default and returns a 400 above that. Your candidate sets will exceed it. Use
       `osrm-routed --algorithm mld --max-table-size 1000 /data/....osrm`. Missing this will cost you an afternoon.
-- [ ] **[P2] Script the prep as a one-shot compose profile or Makefile target**, not hand-typed commands —
+      Set to 1000 on the `osrm` service; `matrix.py` also tiles larger sets under the cap.
+- [x] **[P2] Script the prep as a one-shot compose profile or Makefile target**, not hand-typed commands —
       you will redo it for city #2.
+      `docker compose run --rm osrm-prepare louisiana-latest`.
 
 ### 4c. API + worker
 
@@ -228,7 +233,6 @@ LLM_BASE_URL=https://openrouter.ai/api/v1
 OPENROUTER_PROVIDER_ONLY=anthropic   # pin the upstream; unset lets OpenRouter route to Bedrock/Vertex too
 LLM_MODEL_PRIMARY=anthropic/claude-opus-5
 LLM_MODEL_CHEAP=anthropic/claude-haiku-4.5
-LLM_MODEL_BATCH=anthropic/claude-haiku-4.5:batch   # offline Wikivoyage pass, 50% off
 LLM_MAX_RETRIES=3
 LLM_TIMEOUT_SECONDS=60
 LLM_MONTHLY_BUDGET_USD=100       # gateway refuses calls past this; cheap insurance
@@ -350,7 +354,7 @@ VITE_MAP_TILE_ATTRIBUTION=
 
 | Item | Dev estimate | Notes |
 |---|---|---|
-| LLM (OpenRouter) | $20–80/mo | Dominated by eval runs (3 arms × ~40 requests). OpenRouter lists Opus 5 at $5/$25 per MTok and Haiku 4.5 at $1/$5 — the same as Anthropic direct — but charges a fee (~5.5%) when you buy credits. Use the **`:batch` model variant** (50% off) for the offline Wikivoyage description pass, and **prompt caching** on the agent loop's stable system+tools prefix — a large win here, since the tool schemas never change between requests. |
+| LLM (OpenRouter) | $20–80/mo | Dominated by eval runs (3 arms × ~40 requests). OpenRouter lists Opus 5 at $5/$25 per MTok and Haiku 4.5 at $1/$5 — the same as Anthropic direct — but charges a fee (~5.5%) when you buy credits. Use OpenRouter's **Batch API** (50% off) for the offline Wikivoyage description pass, and **prompt caching** on the agent loop's stable system+tools prefix — a large win here, since the tool schemas never change between requests. |
 | Google Places | $0–40/mo | Verification hits it per *candidate*, not per final stop, so it scales with retrieval width. Cache aggressively (the TTL is already in the config). The free monthly allowance may cover dev entirely. |
 | Web search | $0 | Tavily/Brave free tiers suffice for dev. |
 | Embeddings | $0 local / ~$1 hosted | One-time per city, a few thousand rows. |

@@ -1,4 +1,5 @@
-# Phase 1: db + api, plus a one-shot migrate step. worker and osrm arrive in Phases 2 and 7.
+# db + api, plus a one-shot migrate step. osrm runs under the `routing` profile; worker, dev and
+# osrm-prepare are on-demand tools (profile: tools).
 name: waypoint
 
 x-app: &app
@@ -52,6 +53,53 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Offline pipeline CLIs, run on demand against data/raw/, e.g.
+  #   docker compose run --rm worker python -m backend.pipeline.ingest_osm new-orleans --snapshot-date 2026-10-13
+  # Phase 7 turns this into the long-running job worker.
+  worker:
+    build:
+      context: .
+      dockerfile: docker/app/Dockerfile
+      target: worker
+    image: waypoint-worker
+    profiles: [tools]
+    env_file: .env
+    volumes:
+      - ./data:/app/data:ro
+      - hf-cache:/home/waypoint/.cache/huggingface  # embedding model weights, downloaded once
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Walking travel times. Needs the graph built once by osrm-prepare (below), so it is behind the
+  # `routing` profile:  docker compose --profile routing up -d osrm
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend:v6.0.0
+    profiles: [routing]
+    # osrm-routed caps /table at 100 coordinates by default and returns 400 above it.
+    command: >
+      osrm-routed --algorithm mld --max-table-size 1000
+      /data/osrm/louisiana-latest.osrm
+    volumes:
+      - ./data/osrm:/data/osrm:ro
+    ports:
+      - "127.0.0.1:5000:5000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null 'http://127.0.0.1:5000/nearest/v1/foot/-90.07,29.95' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # One-shot graph build:  docker compose run --rm osrm-prepare louisiana-latest
+  osrm-prepare:
+    image: ghcr.io/project-osrm/osrm-backend:v6.0.0
+    profiles: [tools]
+    entrypoint: ["sh", "/prepare.sh"]
+    volumes:
+      - ./docker/osrm/prepare.sh:/prepare.sh:ro
+      - ./data/raw:/data/raw:ro
+      - ./data/osrm:/data/osrm
+
   # Lint, type-check and test tooling. Not started by `docker compose up`; run it on demand, e.g.
   #   docker compose run --rm dev pytest
   dev:
@@ -67,3 +115,4 @@ services:
 
 volumes:
   pgdata:
+  hf-cache:

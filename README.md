@@ -24,6 +24,47 @@ up and migrated, and `503` otherwise.
 | `migrate` | Runs `alembic upgrade head` once, then exits. The api waits for it to succeed. |
 | `api` | FastAPI on **localhost:8000**. |
 
+## Loading a city
+
+The pipeline runs in the `worker` container, which mounts `data/` read-only. The raw downloads and
+their snapshot date are recorded in `data/raw/SNAPSHOT.md`.
+
+```bash
+docker compose run --rm worker python -m backend.pipeline.ingest_osm new-orleans --snapshot-date 2026-10-13
+docker compose run --rm worker python -m backend.pipeline.aspects new-orleans
+docker compose run --rm worker python -m backend.pipeline.ingest_wikivoyage new-orleans
+docker compose run --rm worker python -m backend.pipeline.embed new-orleans
+```
+
+Run them in this order; each is safe to re-run. Cities are defined in `backend/pipeline/cities.py`.
+
+| Step | What it does | Time |
+|---|---|---|
+| `ingest_osm` | Places, opening hours and aspect features inside the city's OSM boundary (Orleans Parish). Prints how many places have usable hours. | ~90 s |
+| `aspects` | Walkability, noise and value scores, in SQL. | seconds |
+| `ingest_wikivoyage` | Matches Wikivoyage listings to places and rewrites them into short descriptions with the cheap model through OpenRouter: the Batch API (half price) when the model has one, direct requests otherwise. Haiku 4.5 has none; New Orleans cost $0.12. Other places get a description built from their OSM tags. `--dry-run` previews matches; places already described aren't re-sent unless `--refresh`. | ~1 min direct; batches take minutes |
+| `embed` | Embeds every place with the local `bge-base` model. Downloads the model (~440MB) on first run into the `hf-cache` volume. | ~1 min |
+
+If `ingest_wikivoyage` is interrupted after submitting, rerun it with `--resume-batch <id>` (the id is
+logged) to collect the results instead of paying again.
+
+### Walking times (OSRM)
+
+Build the walking graph once per extract (a few minutes, ~730MB in `data/osrm/`), then start the
+router. It is behind the `routing` profile so a plain `docker compose up` doesn't need the graph.
+
+```bash
+docker compose run --rm osrm-prepare louisiana-latest
+docker compose --profile routing up -d osrm
+```
+
+`backend/pipeline/matrix.py` fills `travel_times` for a set of places and skips sets already stored.
+Later phases call it per request; to try it by hand:
+
+```bash
+docker compose run --rm worker python -m backend.pipeline.matrix new-orleans --category attraction --limit 40
+```
+
 ## Checks
 
 Lint, type-check and tests run in a `dev` container with the repo mounted, so they behave the same on

@@ -14,6 +14,11 @@ from sqlalchemy.ext.asyncio import (
 from backend.config import get_settings
 
 
+def sync_database_url() -> str:
+    """DATABASE_URL for plain psycopg (the offline pipeline), without SQLAlchemy's driver suffix."""
+    return get_settings().database_url.replace("postgresql+psycopg://", "postgresql://", 1)
+
+
 @lru_cache
 def get_engine() -> AsyncEngine:
     return create_async_engine(get_settings().database_url, pool_pre_ping=True)
