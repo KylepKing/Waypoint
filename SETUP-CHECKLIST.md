@@ -133,19 +133,13 @@ Four services: `db`, `api`, `worker`, `osrm`.
 
 ### 4a. Postgres — the one real gotcha
 
-- [ ] **[P1] You need pgvector AND PostGIS in one image, and no official image ships both.**
-      `pgvector/pgvector:pg16` has no PostGIS; `postgis/postgis:16-3.4` has no pgvector. Write a 3-line
-      Dockerfile and be done:
-      ```dockerfile
-      # docker/postgres/Dockerfile
-      FROM postgis/postgis:16-3.4
-      RUN apt-get update \
-       && apt-get install -y --no-install-recommends postgresql-16-pgvector \
-       && rm -rf /var/lib/apt/lists/*
-      ```
-      Then use `build: ./docker/postgres` instead of `image:` in compose.
-- [ ] **[P1] Named volume for pgdata**, so a `compose down` doesn't nuke a 3-hour ingest.
-- [ ] **[P1] `healthcheck` with `pg_isready`** plus `depends_on: {db: {condition: service_healthy}}` on api and
+- [x] **[P1] You need pgvector AND PostGIS in one image, and no official image ships both.**
+      Done in `docker/postgres/Dockerfile`, but **the other way round from the original plan**: it starts
+      from `pgvector/pgvector:0.8.7-pg16-bookworm` and installs `postgresql-16-postgis-3`. The planned
+      `postgis/postgis:16-3.4` base (and 16-3.5) is frozen on Debian bullseye, which the Postgres apt repo
+      has dropped, so `apt-get install postgresql-16-pgvector` 404s on it. Compose uses `build: ./docker/postgres`.
+- [x] **[P1] Named volume for pgdata**, so a `compose down` doesn't nuke a 3-hour ingest.
+- [x] **[P1] `healthcheck` with `pg_isready`** plus `depends_on: {db: {condition: service_healthy}}` on api and
       worker. Without it, both crash-loop on first boot.
 - [ ] **[P2] Bump `maintenance_work_mem`** (≥512MB) before building the HNSW index, or the build crawls:
       `command: postgres -c maintenance_work_mem=512MB -c shared_buffers=1GB`
@@ -169,8 +163,9 @@ Four services: `db`, `api`, `worker`, `osrm`.
 
 ### 4c. API + worker
 
-- [ ] **[P1] Same image, different command.** api → `uvicorn backend.api.main:app`;
+- [x] **[P1] Same image, different command.** api → `uvicorn backend.api.main:app`;
       worker → `procrastinate --app=... worker`. Two worker processes is enough per the spec.
+      Done for api and the one-shot `migrate` service; the worker joins at Phase 7.
 - [ ] **[P1] Worker gets no exposed port**; api exposes 8000.
 - [ ] **[P7] The solver must run in the worker only** — OR-Tools blocks the event loop. Make that structurally
       impossible by keeping `solvers/` out of the api's import graph and asserting it in the import-linter contract.
@@ -179,9 +174,9 @@ Four services: `db`, `api`, `worker`, `osrm`.
 
 ## 5. Database setup
 
-- [ ] **[P1] Extensions** in the first Alembic migration: `CREATE EXTENSION IF NOT EXISTS vector; postgis; pgcrypto;`
+- [x] **[P1] Extensions** in the first Alembic migration: `CREATE EXTENSION IF NOT EXISTS vector; postgis; pgcrypto;`
       (`pgcrypto` for `gen_random_uuid()` — cleaner than `uuid-ossp`).
-- [ ] **[P1] `alembic init`**, point the URL at an env var, and set `compare_type=True` in `env.py` so
+- [x] **[P1] `alembic init`**, point the URL at an env var, and set `compare_type=True` in `env.py` so
       autogenerate notices type changes.
 - [ ] **[P1] Procrastinate's schema is separate.** Run `procrastinate schema --apply` (or wrap it in one Alembic
       revision as an opaque step). Do **not** hand-write a jobs table, and do **not** let Alembic autogenerate
@@ -288,20 +283,26 @@ VITE_MAP_TILE_ATTRIBUTION=
 
 ## 7. Repo, tooling, and CI
 
-- [ ] **[P1] `pyproject.toml`** with `uv` and dependency groups (`dev`, `pipeline`, `eval`), so the api image
+- [x] **[P1] `pyproject.toml`** with `uv` and dependency groups (`dev`, `pipeline`, `eval`), so the api image
       doesn't ship scikit-learn, torch, or the OSM loader. `sentence-transformers` belongs in `pipeline` only.
-- [ ] **[P1] `ruff`** (lint + format, replaces black/isort) and **`mypy`** (`strict = true` on `solvers/` and
+      Only `dev` exists so far; `pipeline` and `eval` get added with their first dependency.
+- [x] **[P1] `ruff`** (lint + format, replaces black/isort) and **`mypy`** (`strict = true` on `solvers/` and
       `harness/` at minimum — those are the modules where a type error is a wrong itinerary).
-- [ ] **[P1] `pytest`** + `pytest-asyncio` + `pytest-cov`. `testcontainers` or a compose-based test DB for the
+- [x] **[P1] `pytest`** + `pytest-asyncio` + `pytest-cov`. `testcontainers` or a compose-based test DB for the
       handful of tests that need Postgres.
-- [ ] **[P1] `import-linter`** with the spec's four module boundaries as contracts. The spec calls this "worth
+- [x] **[P1] `import-linter`** with the spec's four module boundaries as contracts. The spec calls this "worth
       enforcing" — it's what lets you hand one phase at a time to an agent without the layers bleeding. Add it in
       Phase 1 while there's nothing to fix.
-- [ ] **[P1] `pre-commit`** running ruff, mypy, and import-linter. Faster feedback than CI.
+      Three contracts so far (pure solvers, nothing imports the harness, api never reaches solvers). The
+      "only the gateway calls a provider" rule gets its contract in Phase 6, once the `openai` SDK exists.
+      `jobs/` is exempt from "nothing imports the harness" — its worker tasks are what run it.
+- [x] **[P1] `pre-commit`** running ruff, mypy, and import-linter. Faster feedback than CI.
+      The hooks run inside the `dev` container: Windows Smart App Control on this machine blocks the
+      compiled modules in mypy and SQLAlchemy on the host, so `uv run mypy` / `pytest` fail outside Docker.
 - [ ] **[P4] GitHub Actions**: lint + typecheck + unit tests on every push; the **eval suite on changes to
       `harness/prompts/**` or `solvers/**`**, as the spec requires. Cache `uv` and the OSRM graph.
-- [ ] **[P1] `.gitignore`**: `.env`, `data/`, `__pycache__/`, `.venv/`, `node_modules/`, `dist/`, `*.osrm*`
-- [ ] **[P1] `README.md`** stub with a real `docker compose up` quickstart. You'll fill it in at Phase 10, but
+- [x] **[P1] `.gitignore`**: `.env`, `data/`, `__pycache__/`, `.venv/`, `node_modules/`, `dist/`, `*.osrm*`
+- [x] **[P1] `README.md`** stub with a real `docker compose up` quickstart. You'll fill it in at Phase 10, but
       the compose invocation should be correct from day one.
 
 ---

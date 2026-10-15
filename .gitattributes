@@ -1,0 +1,2 @@
+# Dockerfiles are read by Linux; keep LF even with core.autocrlf on Windows.
+docker/** text eol=lf

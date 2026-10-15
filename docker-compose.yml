@@ -1,0 +1,69 @@
+# Phase 1: db + api, plus a one-shot migrate step. worker and osrm arrive in Phases 2 and 7.
+name: waypoint
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: docker/app/Dockerfile
+    target: app
+  image: waypoint-app
+  env_file: .env
+
+services:
+  db:
+    build: ./docker/postgres
+    image: waypoint-db:16
+    command: >
+      postgres
+      -c timezone=UTC
+      -c maintenance_work_mem=512MB
+      -c shared_buffers=1GB
+    environment:
+      # Must match DATABASE_URL in .env.
+      POSTGRES_USER: waypoint
+      POSTGRES_PASSWORD: waypoint
+      POSTGRES_DB: waypoint
+    ports:
+      # 5433 on the host: a native Windows Postgres already holds 5432.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U waypoint -d waypoint"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # Lint, type-check and test tooling. Not started by `docker compose up`; run it on demand, e.g.
+  #   docker compose run --rm dev pytest
+  dev:
+    build:
+      context: .
+      dockerfile: docker/app/Dockerfile
+      target: dev
+    image: waypoint-dev
+    profiles: [tools]
+    env_file: .env
+    volumes:
+      - .:/app
+
+volumes:
+  pgdata:

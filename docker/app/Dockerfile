@@ -1,0 +1,37 @@
+# One image for every Python service; compose picks the command (api, migrate, later worker).
+# The `dev` stage adds the test and lint tooling and expects the repo bind-mounted at /app.
+FROM python:3.12-slim AS base
+
+COPY --from=ghcr.io/astral-sh/uv:0.12.20 /uv /uvx /bin/
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+COPY pyproject.toml uv.lock .python-version ./
+
+
+FROM base AS dev
+RUN uv sync --frozen --no-install-project
+ENV PYTHONPATH=/app
+CMD ["bash"]
+
+
+FROM base AS app
+# Dependencies first, in their own layer, so code edits don't reinstall them.
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY backend ./backend
+RUN uv sync --frozen --no-dev
+
+RUN useradd --create-home --uid 1000 waypoint
+USER waypoint
+
+EXPOSE 8000
+CMD ["uvicorn", "backend.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

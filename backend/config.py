@@ -1,0 +1,100 @@
+"""Every environment variable Waypoint reads, validated in one place.
+
+Values come from the process environment first, then from `.env` at the repo root. Nothing else in
+the codebase reads `os.environ`. A missing required value or a malformed one raises at startup, not
+at first use.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE,
+        env_file_encoding="utf-8",
+        # `KEY=` in .env means "not set", so optional keys fall back to their default and required
+        # keys fail validation instead of silently becoming "".
+        env_ignore_empty=True,
+        # .env also carries VITE_* values meant for the frontend build.
+        extra="ignore",
+    )
+
+    # --- core ---
+    env: Literal["local", "ci", "prod"] = "local"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    database_url: str
+
+    # --- LLM (decision 5: Anthropic models through OpenRouter) ---
+    llm_provider: Literal["openrouter"] = "openrouter"
+    openrouter_api_key: SecretStr
+    llm_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_provider_only: str | None = None
+    llm_model_primary: str = "anthropic/claude-opus-5"
+    llm_model_cheap: str = "anthropic/claude-haiku-4.5"
+    llm_model_batch: str = "anthropic/claude-haiku-4.5:batch"
+    llm_max_retries: int = Field(default=3, ge=0)
+    llm_timeout_seconds: float = Field(default=60, gt=0)
+    llm_monthly_budget_usd: float = Field(default=100, ge=0)
+
+    # --- embeddings (decision 2) ---
+    embedding_provider: Literal["local", "voyage", "openai"] = "local"
+    embedding_model: str = "BAAI/bge-base-en-v1.5"
+    embedding_dim: int = Field(default=768, gt=0)
+    embedding_query_prefix: str = "Represent this sentence for searching relevant passages:"
+    embedding_cache_enabled: bool = True
+
+    # --- city (decision 3) ---
+    default_city: str = "new-orleans"
+    default_city_timezone: str = "America/Chicago"
+
+    # --- verification (Phase 8) ---
+    verification_enabled: bool = True
+    verification_provider: Literal["places", "web", "noop"] = "places"
+    google_places_api_key: SecretStr | None = None
+    web_search_provider: Literal["tavily", "brave", "exa"] = "tavily"
+    tavily_api_key: SecretStr | None = None
+    brave_api_key: SecretStr | None = None
+    verify_concurrency: int = Field(default=5, gt=0)
+    verify_timeout_seconds: float = Field(default=5, gt=0)
+    verify_cache_ttl_seconds: int = Field(default=14400, ge=0)
+    verify_retention_days: int = Field(default=30, gt=0)
+    circuit_breaker_threshold: int = Field(default=3, gt=0)
+    circuit_breaker_reset_seconds: int = Field(default=60, gt=0)
+
+    # --- OSRM ---
+    osrm_url: str = "http://osrm:5000"
+    osrm_profile: Literal["foot", "bicycle", "car"] = "foot"
+    osrm_max_table_size: int = Field(default=1000, gt=0)
+
+    # --- solver ---
+    solver_time_limit_seconds: float = Field(default=10, gt=0)
+    stay_area_tier2_enabled: bool = True
+    stay_area_tier2_max_hotels: int = Field(default=10, gt=0)
+    stay_area_tier2_budget_seconds: float = Field(default=30, gt=0)
+
+    # --- harness caps ---
+    agent_max_iterations: int = Field(default=12, gt=0)
+    agent_wall_clock_seconds: float = Field(default=90, gt=0)
+
+    # --- affiliates (Phase 9) ---
+    stay22_aid: str | None = None
+    viator_partner_id: str | None = None
+    getyourguide_partner_id: str | None = None
+
+    # --- observability (optional) ---
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_host: str = "https://cloud.langfuse.com"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """The process-wide settings, loaded and validated once."""
+    return Settings()
