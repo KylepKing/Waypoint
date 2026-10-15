@@ -24,6 +24,20 @@ up and migrated, and `503` otherwise.
 | `migrate` | Runs `alembic upgrade head` once, then exits. The api waits for it to succeed. |
 | `api` | FastAPI on **localhost:8000**. |
 
+## Loading a city
+
+The pipeline runs in the `worker` container, which mounts `data/` read-only. The raw downloads and
+their snapshot date are recorded in `data/raw/SNAPSHOT.md`.
+
+```bash
+docker compose run --rm worker python -m backend.pipeline.ingest_osm new-orleans --snapshot-date 2026-10-13
+docker compose run --rm worker python -m backend.pipeline.aspects new-orleans
+```
+
+`ingest_osm` keeps everything inside the city's OSM boundary (Orleans Parish), takes about 90 seconds,
+and prints how many places it loaded and how many have usable opening hours. Both commands are safe
+to re-run. Cities are defined in `backend/pipeline/cities.py`.
+
 ## Checks
 
 Lint, type-check and tests run in a `dev` container with the repo mounted, so they behave the same on

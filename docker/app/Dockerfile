@@ -1,5 +1,7 @@
-# One image for every Python service; compose picks the command (api, migrate, later worker).
-# The `dev` stage adds the test and lint tooling and expects the repo bind-mounted at /app.
+# One image per role, sharing a base. Compose picks the stage and the command.
+#   app     api and migrate: main dependencies only
+#   worker  offline pipeline CLIs (and, from Phase 7, the job worker): adds the pipeline group
+#   dev     lint, type-check and test tooling; expects the repo bind-mounted at /app
 FROM python:3.12-slim AS base
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.20 /uv /uvx /bin/
@@ -16,9 +18,26 @@ COPY pyproject.toml uv.lock .python-version ./
 
 
 FROM base AS dev
+# libexpat: pyosmium's wheel links against it and slim images don't ship it.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libexpat1 \
+ && rm -rf /var/lib/apt/lists/*
 RUN uv sync --frozen --no-install-project
 ENV PYTHONPATH=/app
 CMD ["bash"]
+
+
+FROM base AS worker
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libexpat1 \
+ && rm -rf /var/lib/apt/lists/*
+RUN uv sync --frozen --no-default-groups --group pipeline --no-install-project
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY backend ./backend
+RUN uv sync --frozen --no-default-groups --group pipeline
+RUN useradd --create-home --uid 1000 waypoint
+USER waypoint
 
 
 FROM base AS app

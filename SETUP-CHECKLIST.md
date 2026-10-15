@@ -117,9 +117,10 @@ Two downloads, both free and unauthenticated. No forms, no licence acceptance.
 - [x] **[P2] Wikivoyage dump** — `enwikivoyage-latest-pages-articles.xml.bz2` from `dumps.wikimedia.org`
       (125MB, dump `20261001`), in `data/raw/`. Downloaded 2026-10-13, MD5 checked. Wikidata is only needed
       if you want coordinates/IDs Wikivoyage lacks; defer it.
-- [ ] **[P2] Retain two extra OSM layers during ingest** (per decision 4): all POI nodes in the bbox, and
+- [x] **[P2] Retain two extra OSM layers during ingest** (per decision 4): all POI nodes in the bbox, and
       `highway` geometry for {motorway, trunk, primary, secondary, footway, pedestrian}. These feed the
       computed `walkability` and `noise` aspects. The spec's `ingest_osm.py` throws both away — don't.
+      Done: `osm_features` holds POIs, bars, major roads and footways inside the boundary.
 - [ ] **[P2] Decide a `data/` layout and gitignore it.** `data/raw/`, `data/processed/`, `data/osrm/`.
       Nothing under `data/` is ever committed.
 - [ ] **[P2] Decide where `snapshot_date` comes from** — one date per city per ingest run, stamped on `cities`

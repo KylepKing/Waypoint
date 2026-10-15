@@ -1,4 +1,4 @@
-# Phase 1: db + api, plus a one-shot migrate step. worker and osrm arrive in Phases 2 and 7.
+# db + api, plus a one-shot migrate step. worker and dev are on-demand tools (profile: tools).
 name: waypoint
 
 x-app: &app
@@ -51,6 +51,23 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+
+  # Offline pipeline CLIs, run on demand against data/raw/, e.g.
+  #   docker compose run --rm worker python -m backend.pipeline.ingest_osm new-orleans --snapshot-date 2026-10-13
+  # Phase 7 turns this into the long-running job worker.
+  worker:
+    build:
+      context: .
+      dockerfile: docker/app/Dockerfile
+      target: worker
+    image: waypoint-worker
+    profiles: [tools]
+    env_file: .env
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      db:
+        condition: service_healthy
 
   # Lint, type-check and test tooling. Not started by `docker compose up`; run it on demand, e.g.
   #   docker compose run --rm dev pytest
