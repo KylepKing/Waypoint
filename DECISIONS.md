@@ -210,6 +210,9 @@ prototype's raster `style` block — so keep that block isolated in one module.
 
 Apply these when writing Phase 1 and Phase 2 code:
 
+Status: 1, 2, 3 and 7 are applied in migration `0002_data_model` (2026-10-15). The rest land with the
+ingest, aspects, Wikivoyage and retrieval code.
+
 1. `places.embedding` → `vector(768)`
 2. `place_aspects`: drop `review_count`, add `source` + `sample_size`, drop the `cleanliness` aspect
 3. New `osm_features` table (geometry + kind + GiST index) written by `ingest_osm.py`

@@ -181,9 +181,11 @@ Four services: `db`, `api`, `worker`, `osrm`.
 - [ ] **[P1] Procrastinate's schema is separate.** Run `procrastinate schema --apply` (or wrap it in one Alembic
       revision as an opaque step). Do **not** hand-write a jobs table, and do **not** let Alembic autogenerate
       try to drop Procrastinate's tables — exclude them via `include_object` in `env.py`.
-- [ ] **[P2] All indexes from the spec's DDL**, including the HNSW one. Build HNSW *after* bulk-loading
+- [x] **[P2] All indexes from the spec's DDL**, including the HNSW one. Build HNSW *after* bulk-loading
       embeddings, never before — it's dramatically faster.
-- [ ] **[P7] Add a `trip_events` table — the spec omits it.** The API section requires `Last-Event-ID` resume,
+      Done in migration `0002`. The HNSW index is created empty there, which is fine at a few thousand
+      rows: pgvector inserts into it incrementally. For a bulk reload, drop it and recreate it afterwards.
+- [x] **[P7] Add a `trip_events` table — the spec omits it.** The API section requires `Last-Event-ID` resume,
       which needs a monotonic per-trip sequence, but no DDL is given. You need something like:
       ```sql
       CREATE TABLE trip_events (
@@ -197,12 +199,14 @@ Four services: `db`, `api`, `worker`, `osrm`.
       );
       ```
       The SSE endpoint replays `WHERE trip_id = $1 AND seq > $2` on reconnect, then switches to `LISTEN/NOTIFY`.
+      Done early, in migration `0002`, with the rest of the data model.
 - [ ] **[P8] A retention/purge job for `verifications`.** Google Places terms restrict how long you may cache
       Places content, and `verifications` stores evidence quotes and derived hours from Places responses. Add a
       scheduled delete (e.g. rows older than 30 days) and note the policy in the README. Place IDs are fine to
       keep indefinitely; the content is not. **[VERIFY]** against the current Places ToS.
-- [ ] **[P2] Set the DB timezone to UTC and keep it there.** All clock times stay local-to-city as `time`
+- [x] **[P2] Set the DB timezone to UTC and keep it there.** All clock times stay local-to-city as `time`
       columns and convert only at the API boundary, per the spec. Mixing the two is the classic bug here.
+      Set with `-c timezone=UTC` on the `db` service.
 
 ---
 
