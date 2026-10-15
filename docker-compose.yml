@@ -65,6 +65,7 @@ services:
     env_file: .env
     volumes:
       - ./data:/app/data:ro
+      - hf-cache:/home/waypoint/.cache/huggingface  # embedding model weights, downloaded once
     depends_on:
       db:
         condition: service_healthy
@@ -84,3 +85,4 @@ services:
 
 volumes:
   pgdata:
+  hf-cache:

@@ -38,7 +38,6 @@ class Settings(BaseSettings):
     openrouter_provider_only: str | None = None
     llm_model_primary: str = "anthropic/claude-opus-5"
     llm_model_cheap: str = "anthropic/claude-haiku-4.5"
-    llm_model_batch: str = "anthropic/claude-haiku-4.5:batch"
     llm_max_retries: int = Field(default=3, ge=0)
     llm_timeout_seconds: float = Field(default=60, gt=0)
     llm_monthly_budget_usd: float = Field(default=100, ge=0)

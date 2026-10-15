@@ -229,7 +229,6 @@ LLM_BASE_URL=https://openrouter.ai/api/v1
 OPENROUTER_PROVIDER_ONLY=anthropic   # pin the upstream; unset lets OpenRouter route to Bedrock/Vertex too
 LLM_MODEL_PRIMARY=anthropic/claude-opus-5
 LLM_MODEL_CHEAP=anthropic/claude-haiku-4.5
-LLM_MODEL_BATCH=anthropic/claude-haiku-4.5:batch   # offline Wikivoyage pass, 50% off
 LLM_MAX_RETRIES=3
 LLM_TIMEOUT_SECONDS=60
 LLM_MONTHLY_BUDGET_USD=100       # gateway refuses calls past this; cheap insurance
@@ -351,7 +350,7 @@ VITE_MAP_TILE_ATTRIBUTION=
 
 | Item | Dev estimate | Notes |
 |---|---|---|
-| LLM (OpenRouter) | $20–80/mo | Dominated by eval runs (3 arms × ~40 requests). OpenRouter lists Opus 5 at $5/$25 per MTok and Haiku 4.5 at $1/$5 — the same as Anthropic direct — but charges a fee (~5.5%) when you buy credits. Use the **`:batch` model variant** (50% off) for the offline Wikivoyage description pass, and **prompt caching** on the agent loop's stable system+tools prefix — a large win here, since the tool schemas never change between requests. |
+| LLM (OpenRouter) | $20–80/mo | Dominated by eval runs (3 arms × ~40 requests). OpenRouter lists Opus 5 at $5/$25 per MTok and Haiku 4.5 at $1/$5 — the same as Anthropic direct — but charges a fee (~5.5%) when you buy credits. Use OpenRouter's **Batch API** (50% off) for the offline Wikivoyage description pass, and **prompt caching** on the agent loop's stable system+tools prefix — a large win here, since the tool schemas never change between requests. |
 | Google Places | $0–40/mo | Verification hits it per *candidate*, not per final stop, so it scales with retrieval width. Cache aggressively (the TTL is already in the config). The free monthly allowance may cover dev entirely. |
 | Web search | $0 | Tavily/Brave free tiers suffice for dev. |
 | Embeddings | $0 local / ~$1 hosted | One-time per city, a few thousand rows. |

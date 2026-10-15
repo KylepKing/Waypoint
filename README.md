@@ -32,11 +32,21 @@ their snapshot date are recorded in `data/raw/SNAPSHOT.md`.
 ```bash
 docker compose run --rm worker python -m backend.pipeline.ingest_osm new-orleans --snapshot-date 2026-10-13
 docker compose run --rm worker python -m backend.pipeline.aspects new-orleans
+docker compose run --rm worker python -m backend.pipeline.ingest_wikivoyage new-orleans
+docker compose run --rm worker python -m backend.pipeline.embed new-orleans
 ```
 
-`ingest_osm` keeps everything inside the city's OSM boundary (Orleans Parish), takes about 90 seconds,
-and prints how many places it loaded and how many have usable opening hours. Both commands are safe
-to re-run. Cities are defined in `backend/pipeline/cities.py`.
+Run them in this order; each is safe to re-run. Cities are defined in `backend/pipeline/cities.py`.
+
+| Step | What it does | Time |
+|---|---|---|
+| `ingest_osm` | Places, opening hours and aspect features inside the city's OSM boundary (Orleans Parish). Prints how many places have usable hours. | ~90 s |
+| `aspects` | Walkability, noise and value scores, in SQL. | seconds |
+| `ingest_wikivoyage` | Matches Wikivoyage listings to places and rewrites them into short descriptions with the cheap model via OpenRouter's Batch API (costs cents). Other places get a description built from their OSM tags. `--dry-run` previews matches; places already described aren't re-sent unless `--refresh`. | minutes, while the batch runs |
+| `embed` | Embeds every place with the local `bge-base` model. Downloads the model (~440MB) on first run into the `hf-cache` volume. | ~1 min |
+
+If `ingest_wikivoyage` is interrupted after submitting, rerun it with `--resume-batch <id>` (the id is
+logged) to collect the results instead of paying again.
 
 ## Checks
 

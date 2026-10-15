@@ -137,7 +137,7 @@ the Anthropic API directly. One key (`OPENROUTER_API_KEY`), one base URL (`LLM_B
 |---|---|---|
 | Constraint parsing, agent tool loop, explanation render | `anthropic/claude-opus-5` | `harness/`, `llm/gateway.py` |
 | Isolated verification extractor | `anthropic/claude-haiku-4.5` | `llm/extraction.py` |
-| Wikivoyage prose → clean per-place `description` | `anthropic/claude-haiku-4.5:batch` | `pipeline/ingest_wikivoyage.py` |
+| Wikivoyage prose → clean per-place `description` | `anthropic/claude-haiku-4.5` (direct; it has no batch endpoint) | `pipeline/ingest_wikivoyage.py` |
 
 **What the switch changes:**
 - **Slugs are not Anthropic model IDs.** They carry a vendor prefix and use a dot in the version:
@@ -166,10 +166,19 @@ the Anthropic API directly. One key (`OPENROUTER_API_KEY`), one base URL (`LLM_B
   `cache_control: {type: "ephemeral"}` marker on the content block that ends the stable prefix. Verify it's
   working via `usage.prompt_tokens_details.cached_tokens` — if that's zero across runs, something volatile
   leaked into the prefix (or the request was routed to a different upstream; see the pin above).
-- The offline Wikivoyage description pass uses the **`:batch` variant** of the model, listed at 50% of the
-  normal price. It's an offline CLI, so latency is irrelevant and there is no reason to pay full price.
-  **[VERIFY]** the batch request/response flow in OpenRouter's docs before writing the CLI — the slug and
-  price are confirmed from the catalogue, the mechanics are not. Fallback is the plain slug at full price.
+- The offline Wikivoyage description pass goes through OpenRouter's **Batch API** at 50% of the normal
+  price. It's an offline CLI, so latency is irrelevant and there is no reason to pay full price.
+  Verified against OpenRouter's batch docs on 2026-10-15: `POST /api/v1/batches` with
+  `{endpoint: "/v1/chat/completions", model, provider, requests: [{custom_id, body}]}` (`requests` must be
+  serialized last), poll `GET /api/v1/batches/:id` until a terminal status, and read `results` inline.
+  The request names the **plain** model slug; the `:batch` entries in the model catalogue are the
+  endpoints the batch runs on, not slugs to send. Artifacts are deleted after 30 days.
+  **But Haiku 4.5 has no batch endpoint**, despite its catalogue entry. Submitting returns 400
+  "does not have a :batch endpoint" (checked 2026-10-15; Haiku 5.5 and Opus 5 do have one). The gateway
+  falls back to direct requests at full price, which for New Orleans was 233 descriptions for
+  **$0.12**, so the discount isn't worth chasing at this size. Switching the cheap model to Haiku 5.5
+  would restore it, and Haiku 5.5 is listed at a tenth of Haiku 4.5's price, but that is a change to this
+  decision, not made here.
 - Structured output: `response_format: {type: "json_schema", json_schema: {strict: true, schema: ...}}`,
   and `strict: true` on tool (function) definitions. Don't use assistant prefill to force JSON shape.
 - **Budget:** each response's `usage` block reports the call's `cost` in USD — that is what
@@ -218,7 +227,7 @@ ingest, aspects, Wikivoyage and retrieval code.
 3. New `osm_features` table (geometry + kind + GiST index) written by `ingest_osm.py`
 4. `pipeline/aspects.py` becomes SQL over PostGIS, not an LLM batch job
 5. No Yelp anywhere — remove it from the stack table, the data downloads, and the attribution list
-6. `pipeline/ingest_wikivoyage.py` gains a Haiku description-cleanup pass on the `:batch` model variant
+6. `pipeline/ingest_wikivoyage.py` gains a Haiku description-cleanup pass through the Batch API
 7. Add the `trip_events` table (see `SETUP-CHECKLIST.md` §5) — needed for `Last-Event-ID` SSE resume
 8. bge query/document prefix asymmetry handled in `retrieval/queries.py`
 9. LLM calls go through OpenRouter (`OPENROUTER_API_KEY`, `LLM_BASE_URL`) using the Chat Completions

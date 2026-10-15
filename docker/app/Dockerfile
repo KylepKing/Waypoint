@@ -36,7 +36,8 @@ COPY alembic.ini ./
 COPY alembic ./alembic
 COPY backend ./backend
 RUN uv sync --frozen --no-default-groups --group pipeline
-RUN useradd --create-home --uid 1000 waypoint
+# The cache dir exists before the hf-cache volume mounts there, so the volume is owned by waypoint.
+RUN useradd --create-home --uid 1000 waypoint  && mkdir -p /home/waypoint/.cache/huggingface  && chown -R waypoint /home/waypoint/.cache
 USER waypoint
 
 
