@@ -116,7 +116,7 @@ def _area_centroid(area: osmium.osm.Area) -> BaseGeometry | None:
 
 def _add_point(
     extract: Extract,
-    inside: PreparedGeometry[Any],
+    inside: "PreparedGeometry[Any]",
     osm_id: str,
     tags: dict[str, str],
     point: BaseGeometry | None,
@@ -130,7 +130,7 @@ def _add_point(
     extract.features.extend((osm_id, kind, point.wkb) for kind in kinds)
 
 
-def _add_line(extract: Extract, inside: PreparedGeometry[Any], way: osmium.osm.Way) -> None:
+def _add_line(extract: Extract, inside: "PreparedGeometry[Any]", way: osmium.osm.Way) -> None:
     kind = line_feature_kind(way.tags)
     if kind is None:
         return
