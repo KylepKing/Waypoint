@@ -23,12 +23,12 @@ CMD ["bash"]
 
 FROM base AS app
 # Dependencies first, in their own layer, so code edits don't reinstall them.
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-default-groups --no-install-project
 
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY backend ./backend
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-default-groups
 
 RUN useradd --create-home --uid 1000 waypoint
 USER waypoint
