@@ -12,6 +12,7 @@ so larger sets are split into tiles of sources x destinations that each fit unde
 
 import argparse
 import logging
+import uuid
 from collections.abc import Sequence
 from typing import Any
 
@@ -63,9 +64,13 @@ def fetch_durations(client: httpx.Client, points: Sequence[Point]) -> list[list[
     return matrix
 
 
-def ensure_walking_times(conn: psycopg.Connection[Any], place_ids: Sequence[Any]) -> int:
-    """Store walking times between every pair of these places. Returns the number of pairs added."""
-    ids = list(dict.fromkeys(place_ids))
+def ensure_walking_times(
+    conn: psycopg.Connection[Any], place_ids: Sequence[uuid.UUID | str]
+) -> int:
+    """Store walking times between every pair of these places. Returns the number of pairs added.
+
+    Ids may be UUIDs or their strings. Ids with no matching place are ignored."""
+    ids = list(dict.fromkeys(uuid.UUID(str(pid)) for pid in place_ids))
     if len(ids) < 2:
         return 0
     with conn.cursor() as cur:
@@ -83,6 +88,8 @@ def ensure_walking_times(conn: psycopg.Connection[Any], place_ids: Sequence[Any]
         ).fetchall()
         located = {pid: (lon, lat) for pid, lon, lat in rows}
         ids = [pid for pid in ids if pid in located]
+        if len(ids) < 2:
+            return 0
 
         settings = get_settings()
         with httpx.Client(base_url=settings.osrm_url, timeout=60) as client:

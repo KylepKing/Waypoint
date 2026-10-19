@@ -35,9 +35,11 @@ def test_stores_every_pair_once_and_skips_cached_sets(
             for i in range(3)
         ]
 
-    assert matrix.ensure_walking_times(conn, ids) == 6  # 3 x 2 ordered pairs, no diagonal
+    assert matrix.ensure_walking_times(conn, [str(i) for i in ids]) == 6  # string ids work too
     assert matrix.ensure_walking_times(conn, ids) == 0  # all cached: OSRM not called again
     assert calls == [3]
+    assert matrix.ensure_walking_times(conn, [ids[0], "00000000-0000-0000-0000-000000000000"]) == 0
+    assert calls == [3]  # one real place is not a pair: OSRM never sees an empty request
     seconds = conn.execute(
         "SELECT seconds FROM travel_times WHERE origin_id = %s AND dest_id = %s", (ids[0], ids[1])
     ).fetchone()
