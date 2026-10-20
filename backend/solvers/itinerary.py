@@ -10,6 +10,12 @@ solve can't do.)
 
 A must-include place carries a penalty so large the solver only drops it when it truly can't fit.
 If it is dropped anyway, the result is "infeasible" and names that place as the binding constraint.
+
+Meals: a place to eat gets one node per day *and meal slot*, timed to fit inside that slot, and each
+slot is a capacity-1 dimension per day, so a day holds at most one lunch and one dinner. Places to
+eat also carry MEAL_PENALTY on top of their usual drop penalty, so the solver fills lunch and dinner
+whenever a restaurant can fit, even when the sights around them score higher. (A soft lower bound
+on each slot would say this more directly, but OR-Tools' search returned empty days with one.)
 """
 
 from dataclasses import dataclass
@@ -22,19 +28,27 @@ from backend.solvers.models import (
     DroppedStop,
     DropReason,
     Hotel,
+    MealSlot,
     PlannedDay,
     SolveResult,
     SolveStatus,
     TravelMatrix,
     TripSpec,
 )
-from backend.solvers.schedule import Interval, forward_pass, open_during_day, start_intervals
+from backend.solvers.schedule import (
+    Interval,
+    forward_pass,
+    open_during_day,
+    slots_for,
+    start_intervals,
+)
 
 # Dropping a stop costs this many minutes of walking, plus more for higher interest value. A
 # value-100 stop is worth a 330-minute detour; time windows bound what is possible long before.
 PENALTY_BASE = 30
 PENALTY_PER_VALUE = 3
 MUST_INCLUDE_PENALTY = 10_000_000
+MEAL_PENALTY = 600  # extra drop penalty for a place to eat: a skipped meal is worth 10h of walking
 UNROUTABLE = 100_000  # transit for a missing pair: longer than any day, so never taken
 HORIZON = 2 * 24 * 60
 
@@ -59,6 +73,7 @@ class _Node:
     candidate: int  # index into candidates
     day: int  # index into trip.dates
     intervals: tuple[Interval, ...]
+    slot: MealSlot | None
 
 
 def solve(
@@ -107,7 +122,15 @@ def solve(
         copies.setdefault(node.candidate, []).append(index)
 
     for c, indices in copies.items():
-        routing.AddDisjunction(indices, drop_penalty(candidates[c]), 1)
+        routing.AddDisjunction(indices, drop_penalty(candidates[c], trip), 1)
+
+    for slot in trip.meals:
+        # Leaving a node that fills this slot uses up the day's one unit of it.
+        fills = [0] + [1 if n.slot == slot else 0 for n in nodes]
+        callback = routing.RegisterUnaryTransitCallback(
+            lambda i, fills=fills: fills[manager.IndexToNode(i)]
+        )
+        routing.AddDimension(callback, 0, 1, True, f"meal:{slot.name}")
 
     params = pywrapcp.DefaultRoutingSearchParameters()
     params.first_solution_strategy = (
@@ -123,22 +146,25 @@ def solve(
 
     days = []
     for vehicle, day in enumerate(trip.dates):
-        order = []
+        order, slots = [], []
         index = routing.Start(vehicle)
         while not routing.IsEnd(index := solution.Value(routing.NextVar(index))):
-            order.append(candidates[nodes[manager.IndexToNode(index) - 1].candidate])
-        planned = forward_pass(order, day, hotel, trip, matrix)
+            node = nodes[manager.IndexToNode(index) - 1]
+            order.append(candidates[node.candidate])
+            slots.append(node.slot)
+        planned = forward_pass(order, day, hotel, trip, matrix, slots)
         if planned is None:  # cannot happen for a route the solver accepted; fail loudly if it does
             raise AssertionError(f"solver route for {day} fails the forward pass")
         days.append(planned)
     return _result(status, trip, hotel, candidates, days, unplaceable)
 
 
-def drop_penalty(candidate: Candidate) -> int:
+def drop_penalty(candidate: Candidate, trip: TripSpec) -> int:
     """What leaving this stop out costs, in minutes of walking the solver would trade for it."""
     if candidate.must_include:
         return MUST_INCLUDE_PENALTY
-    return PENALTY_BASE + PENALTY_PER_VALUE * max(candidate.value, 0)
+    meal = MEAL_PENALTY if candidate.meal and trip.meals else 0
+    return PENALTY_BASE + PENALTY_PER_VALUE * max(candidate.value, 0) + meal
 
 
 def _build_nodes(
@@ -153,9 +179,10 @@ def _build_nodes(
             unplaceable[c] = "unreachable"
             continue
         mine = [
-            _Node(c, d, tuple(iv))
+            _Node(c, d, tuple(iv), slot)
             for d, day in enumerate(trip.dates)
-            if (iv := start_intervals(candidate, day, trip))
+            for slot in slots_for(candidate, trip)
+            if (iv := start_intervals(candidate, day, trip, slot))
         ]
         if mine:
             nodes.extend(mine)
@@ -225,6 +252,6 @@ def _explain(reason: DropReason) -> str:
     return {
         "closed": "closed on every day of the trip",
         "unreachable": "no walking route from the hotel",
-        "no_room": "doesn't fit any day's hours and travel",
+        "no_room": "doesn't fit any day's hours, meal times and travel",
         "over_budget": "over budget",
     }[reason]

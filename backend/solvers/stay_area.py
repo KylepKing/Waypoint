@@ -103,7 +103,7 @@ def choose(
         return StayChoice(ranking[0].hotel, 1, None, tuple(ranking))
     order = {r.hotel.place_id: i for i, r in enumerate(ranking)}
     best_hotel, best = min(
-        usable, key=lambda hr: (plan_score(hr[1], all_candidates), order[hr[0].place_id])
+        usable, key=lambda hr: (plan_score(hr[1], all_candidates, trip), order[hr[0].place_id])
     )
     return StayChoice(
         best_hotel,
@@ -114,13 +114,13 @@ def choose(
     )
 
 
-def plan_score(result: SolveResult, candidates: Sequence[Candidate]) -> int:
+def plan_score(result: SolveResult, candidates: Sequence[Candidate], trip: TripSpec) -> int:
     """The router's objective, recomputed over every candidate: walking minutes, plus the drop
     penalty of each stop not visited, whether the router dropped it or the hotel's budget left it
     out. Lower is better."""
     visited = {stop.place_id for day in result.days for stop in day.stops}
     return result.travel_minutes + sum(
-        itinerary.drop_penalty(c) for c in candidates if c.place_id not in visited
+        itinerary.drop_penalty(c, trip) for c in candidates if c.place_id not in visited
     )
 
 

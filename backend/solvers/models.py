@@ -8,6 +8,7 @@ morning from the previous day is ignored, which can only make a place look close
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, time
+from itertools import pairwise
 from typing import Literal
 
 Minutes = int
@@ -35,6 +36,22 @@ class TimeWindow:
 
 
 @dataclass(frozen=True)
+class MealSlot:
+    """A time of day a meal may happen in: the whole visit fits between start and end."""
+
+    name: str
+    start: Minutes
+    end: Minutes
+
+
+# One lunch and one dinner a day, so a plan never stacks restaurants back to back.
+DEFAULT_MEALS = (
+    MealSlot("lunch", 11 * 60 + 30, 14 * 60 + 30),
+    MealSlot("dinner", 17 * 60 + 30, 21 * 60 + 30),
+)
+
+
+@dataclass(frozen=True)
 class Location:
     lat: float
     lon: float
@@ -54,6 +71,8 @@ class Candidate:
     price_cents: int = 0  # estimated cost per traveler; 0 for free
     windows: Mapping[date, tuple[TimeWindow, ...]] = field(default_factory=dict)
     must_include: bool = False
+    # A place to eat: visited only inside one of the trip's meal slots, at most one per slot a day.
+    meal: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,6 +103,7 @@ class TripSpec:
     day_end: Minutes = 22 * 60
     travelers: int = 1
     budget_cents: int | None = None
+    meals: tuple[MealSlot, ...] = DEFAULT_MEALS  # () turns the meal rule off
 
     def __post_init__(self) -> None:
         if not self.dates:
@@ -92,6 +112,11 @@ class TripSpec:
             raise ValueError("day_start must come before day_end, within one day")
         if self.travelers < 1:
             raise ValueError("travelers must be at least 1")
+        slots = sorted(self.meals, key=lambda m: m.start)
+        if len({m.name for m in slots}) != len(slots) or any(m.start >= m.end for m in slots):
+            raise ValueError("meal slots need unique names and must start before they end")
+        if any(a.end > b.start for a, b in pairwise(slots)):
+            raise ValueError("meal slots must not overlap")
 
     @property
     def nights(self) -> int:
@@ -107,6 +132,7 @@ class PlannedStop:
     arrival: Minutes  # when the visit starts
     departure: Minutes
     travel_minutes_from_previous: Minutes
+    meal: str | None = None  # the meal slot this visit fills, for a place to eat
 
 
 @dataclass(frozen=True)

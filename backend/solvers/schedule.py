@@ -1,8 +1,10 @@
 """Timing rules shared by the routing solver and the greedy fallback.
 
 A visit may start at s only if s and s + visit_minutes both fall inside one opening window, and
-inside the day. Both solvers lay out a day's stops with `forward_pass`, which starts every visit
-as early as possible; that is what makes the times in a plan checkable by hand.
+inside the day. A place to eat (`Candidate.meal`) must also fit entirely inside one of the trip's
+meal slots, and a day holds at most one meal per slot; with no slots configured, meals are ordinary
+stops. Both solvers lay out a day's stops with `forward_pass`, which starts every visit as early as
+possible; that is what makes the times in a plan checkable by hand.
 """
 
 from collections.abc import Sequence
@@ -11,6 +13,7 @@ from datetime import date
 from backend.solvers.models import (
     Candidate,
     Hotel,
+    MealSlot,
     Minutes,
     PlannedDay,
     PlannedStop,
@@ -22,19 +25,32 @@ from backend.solvers.models import (
 Interval = tuple[Minutes, Minutes]  # inclusive range of allowed visit start times
 
 
-def start_intervals(candidate: Candidate, day: date, trip: TripSpec) -> list[Interval]:
-    """When a visit to `candidate` may start on `day`: sorted, non-overlapping, possibly empty."""
+def slots_for(candidate: Candidate, trip: TripSpec) -> list[MealSlot | None]:
+    """The slots a visit may fill: every meal slot for a place to eat, else just "no slot"."""
+    if candidate.meal and trip.meals:
+        return list(trip.meals)
+    return [None]
+
+
+def start_intervals(
+    candidate: Candidate, day: date, trip: TripSpec, slot: MealSlot | None = None
+) -> list[Interval]:
+    """When a visit to `candidate` may start on `day` (inside `slot`, if given): sorted,
+    non-overlapping, possibly empty."""
+    day_start, day_end = trip.day_start, trip.day_end
+    if slot is not None:
+        day_start, day_end = max(day_start, slot.start), min(day_end, slot.end)
     intervals = []
     for window in candidate.windows.get(day, ()):
-        earliest = max(window.opens, trip.day_start)
-        latest = min(window.closes, trip.day_end) - candidate.visit_minutes
+        earliest = max(window.opens, day_start)
+        latest = min(window.closes, day_end) - candidate.visit_minutes
         if earliest <= latest:
             intervals.append((earliest, latest))
     return _merge(intervals)
 
 
 def open_during_day(candidate: Candidate, day: date, trip: TripSpec) -> bool:
-    """Whether any window overlaps the day at all, regardless of visit length."""
+    """Whether any window overlaps the day at all, regardless of visit length or meal slots."""
     return any(_overlaps(w, trip.day_start, trip.day_end) for w in candidate.windows.get(day, ()))
 
 
@@ -51,24 +67,28 @@ def forward_pass(
     hotel: Hotel,
     trip: TripSpec,
     matrix: TravelMatrix,
+    slots: Sequence[MealSlot | None] | None = None,
 ) -> PlannedDay | None:
     """Times for visiting `order` from the hotel and back, each visit as early as possible.
-    None if the order can't be done that day."""
+    `slots[i]` is the meal slot stop i fills, if any. None if the order can't be done that day."""
+    slots = slots if slots is not None else [None] * len(order)
+    taken = [s.name for s in slots if s is not None]
+    if len(taken) != len(set(taken)):
+        return None  # two meals in one slot
     now, here, travel_total = trip.day_start, hotel.place_id, 0
     stops = []
-    for candidate in order:
+    for candidate, slot in zip(order, slots, strict=True):
+        if candidate.meal and trip.meals and slot is None:
+            return None  # a place to eat outside any meal slot
         walk = matrix.minutes(here, candidate.place_id)
         if walk is None:
             return None
-        start = earliest_start(start_intervals(candidate, day, trip), now + walk)
+        start = earliest_start(start_intervals(candidate, day, trip, slot), now + walk)
         if start is None:
             return None
-        stops.append(PlannedStop(candidate.place_id, start, start + candidate.visit_minutes, walk))
-        now, here, travel_total = (
-            start + candidate.visit_minutes,
-            candidate.place_id,
-            travel_total + walk,
-        )
+        end = start + candidate.visit_minutes
+        stops.append(PlannedStop(candidate.place_id, start, end, walk, slot.name if slot else None))
+        now, here, travel_total = end, candidate.place_id, travel_total + walk
     back = matrix.minutes(here, hotel.place_id)
     if back is None or now + back > trip.day_end:
         return None

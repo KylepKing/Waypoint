@@ -8,9 +8,11 @@ import math
 from datetime import date, time
 
 from backend.solvers.models import (
+    DEFAULT_MEALS,
     Candidate,
     Hotel,
     Location,
+    MealSlot,
     SolveResult,
     TimeWindow,
     TravelMatrix,
@@ -49,6 +51,7 @@ def place(
     price: int = 0,
     windows: dict[date, tuple[TimeWindow, ...]] | None = None,
     must: bool = False,
+    meal: bool = False,
 ) -> Candidate:
     return Candidate(
         place_id=pid,
@@ -59,6 +62,7 @@ def place(
         price_cents=price,
         windows=ALL_DAY if windows is None else windows,
         must_include=must,
+        meal=meal,
     )
 
 
@@ -92,12 +96,13 @@ def trip(
     end: str = "22:00",
     budget: int | None = None,
     travelers: int = 1,
+    meals: tuple[MealSlot, ...] = DEFAULT_MEALS,
 ) -> TripSpec:
     def m(t: str) -> int:
         clock = time.fromisoformat(t)
         return clock.hour * 60 + clock.minute
 
-    return TripSpec(dates or (MON,), m(start), m(end), travelers, budget)
+    return TripSpec(dates or (MON,), m(start), m(end), travelers, budget, meals)
 
 
 def assert_valid(
@@ -106,6 +111,7 @@ def assert_valid(
     """Every guarantee the spec makes about a plan, checked from scratch."""
     by_id = {c.place_id: c for c in candidates}
     seen: set[str] = set()
+    meals_eaten: set[tuple[date, str]] = set()
     for day in result.days:
         now, here = spec.day_start, day.hotel_id
         walked = 0
@@ -124,6 +130,14 @@ def assert_valid(
                 w.opens <= stop.arrival and stop.departure <= w.closes
                 for w in c.windows.get(day.date, ())
             ), f"{stop.place_id} visited outside its hours on {day.date}"
+            if c.meal and spec.meals:
+                slot = next((m for m in spec.meals if m.name == stop.meal), None)
+                assert slot is not None, f"{stop.place_id}: a meal outside every meal slot"
+                assert slot.start <= stop.arrival and stop.departure <= slot.end, (
+                    f"{stop.place_id}: {slot.name} runs outside its slot"
+                )
+                assert (day.date, slot.name) not in meals_eaten, f"two {slot.name}s on {day.date}"
+                meals_eaten.add((day.date, slot.name))
             now, here, walked = stop.departure, stop.place_id, walked + walk
         back = matrix.minutes(here, day.hotel_id)
         assert back is not None and now + back <= spec.day_end, f"{day.date}: back after day_end"
