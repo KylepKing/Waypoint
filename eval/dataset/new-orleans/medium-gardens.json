@@ -1,0 +1,16 @@
+{
+  "id": "medium-gardens",
+  "difficulty": "medium",
+  "snapshot_date": "2026-10-13",
+  "request": "Solo, two nights from March 25, 2027, $650. I would love parks and gardens.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 1,
+    "budget_cents": 65000,
+    "start_date": "2027-03-25",
+    "nights": 2
+  },
+  "interests": [
+    "parks and gardens"
+  ]
+}

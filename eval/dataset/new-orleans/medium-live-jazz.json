@@ -1,0 +1,16 @@
+{
+  "id": "medium-live-jazz",
+  "difficulty": "medium",
+  "snapshot_date": "2026-10-13",
+  "request": "Three nights in New Orleans from Nov 12 for two. We want as much live jazz as possible. Budget $1,400.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 140000,
+    "start_date": "2026-11-12",
+    "nights": 3
+  },
+  "interests": [
+    "live jazz"
+  ]
+}

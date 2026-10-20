@@ -1,0 +1,16 @@
+{
+  "id": "medium-art",
+  "difficulty": "medium",
+  "snapshot_date": "2026-10-13",
+  "request": "Two nights solo from April 8, 2027, $800 budget, and I would like to see art and galleries.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 1,
+    "budget_cents": 80000,
+    "start_date": "2027-04-08",
+    "nights": 2
+  },
+  "interests": [
+    "art galleries"
+  ]
+}

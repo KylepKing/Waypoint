@@ -1,0 +1,16 @@
+{
+  "id": "medium-short-walks",
+  "difficulty": "medium",
+  "snapshot_date": "2026-10-13",
+  "request": "Two nights from Feb 25, 2027, for two, $900. My knee is not great, so please keep the walking between places short.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 90000,
+    "start_date": "2027-02-25",
+    "nights": 2
+  },
+  "interests": [
+    "short walks between stops"
+  ]
+}

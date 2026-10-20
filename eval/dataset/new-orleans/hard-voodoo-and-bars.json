@@ -1,0 +1,24 @@
+{
+  "id": "hard-voodoo-and-bars",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "Three friends, two nights from Feb 12, 2027, $1,500. Voodoo history, bars and late nights. The Voodoo Museum is a must, but skip Pat O'Briens - we have done it.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 3,
+    "budget_cents": 150000,
+    "start_date": "2027-02-12",
+    "nights": 2,
+    "must_include": [
+      "New Orleans Historic Voodoo Museum"
+    ],
+    "must_avoid": [
+      "Pat O'Briens"
+    ]
+  },
+  "interests": [
+    "voodoo history",
+    "bars",
+    "late nights"
+  ]
+}

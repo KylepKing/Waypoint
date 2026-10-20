@@ -1,0 +1,14 @@
+{
+  "id": "easy-thanksgiving",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "Two of us in New Orleans over Thanksgiving, arriving Nov 26 for two nights, budget $900.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 90000,
+    "start_date": "2026-11-26",
+    "nights": 2
+  },
+  "notes": "Thanksgiving is a public holiday, so PH opening hours apply on the first day."
+}

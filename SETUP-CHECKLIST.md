@@ -309,6 +309,9 @@ VITE_MAP_TILE_ATTRIBUTION=
       compiled modules in mypy and SQLAlchemy on the host, so `uv run mypy` / `pytest` fail outside Docker.
 - [ ] **[P4] GitHub Actions**: lint + typecheck + unit tests on every push; the **eval suite on changes to
       `harness/prompts/**` or `solvers/**`**, as the spec requires. Cache `uv` and the OSRM graph.
+      Partly done (`.github/workflows/ci.yml`): every PR and push to main runs lint, types, module
+      boundaries, migrations, all tests (with Postgres) and a dataset check. Not yet: the eval suite
+      itself, which needs a loaded city (OSM ingest + OSRM graph) and an LLM key in CI.
 - [x] **[P1] `.gitignore`**: `.env`, `data/`, `__pycache__/`, `.venv/`, `node_modules/`, `dist/`, `*.osrm*`
 - [x] **[P1] `README.md`** stub with a real `docker compose up` quickstart. You'll fill it in at Phase 10, but
       the compose invocation should be correct from day one.

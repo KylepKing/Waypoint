@@ -8,6 +8,9 @@ Violations (each makes the plan fail):
     travel        a gap between consecutive stops shorter than the real travel time, or visits
                   that overlap
     budget        a total cost (hotel nights plus stops, times travelers) above the budget
+    constraint    the plan ignores what was asked: days that don't match the trip's dates, a stop
+                  outside the requested day_start-day_end, a must-include place left out, or a
+                  must-avoid place put in (each only when the request states it)
 
 The checker gives the benefit of the doubt only where the database can't settle it, and says so
 in `unverified` rather than passing silently: a place with no recorded hours, a pair with no known
@@ -30,8 +33,8 @@ DAY = 24 * 60
 # Allowed shortfall against the real travel time, in minutes, for rounding in either source.
 TRAVEL_TOLERANCE_MINUTES = 1.0
 
-ViolationKind = Literal["hallucinated", "hours", "travel", "budget"]
-KINDS: tuple[ViolationKind, ...] = ("hallucinated", "hours", "travel", "budget")
+ViolationKind = Literal["hallucinated", "hours", "travel", "budget", "constraint"]
+KINDS: tuple[ViolationKind, ...] = ("hallucinated", "hours", "travel", "budget", "constraint")
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,7 @@ class _Checker:
                 self._check_hours(day.date, stop, found, start, end)
             travel[day.date] = self._check_travel(day, resolved, hotel)
         cost = self._check_budget(days, hotel)
+        self._check_constraints(days)
         return Report(tuple(self.violations), tuple(self.unverified), travel, cost)
 
     # --- resolving names to places ---------------------------------------------------------------
@@ -216,6 +220,57 @@ class _Checker:
             self.unverified.append(f"cost unknown for: {', '.join(unknown)}")
         return None if unknown else known
 
+    # --- what was asked for -----------------------------------------------------------------------
+
+    def _check_constraints(self, days: list[tuple[PlannedDay, list[list[PlaceFacts]]]]) -> None:
+        req = self.request
+        planned = [day.date for day, _ in days]
+        if (wanted := req.dates) is not None and planned != wanted:
+            missing = [str(d) for d in wanted if d not in planned]
+            extra = [str(d) for d in planned if d not in wanted]
+            detail = "; ".join(
+                part
+                for part in (
+                    f"missing {', '.join(missing)}" if missing else "",
+                    f"outside the trip {', '.join(extra)}" if extra else "",
+                    "days out of order" if not missing and not extra else "",
+                )
+                if part
+            )
+            self._violate("constraint", f"plan days don't match the trip: {detail}")
+
+        if req.day_start is not None or req.day_end is not None:
+            earliest = _minutes(req.day_start) if req.day_start else 0
+            latest = _minutes(req.day_end) if req.day_end else DAY
+            for day, _ in days:
+                for stop, (start, end) in zip(day.stops, _timeline(day.stops), strict=True):
+                    if start < earliest or end > latest:
+                        self._violate(
+                            "constraint",
+                            f"{stop.arrival:%H:%M}-{stop.departure:%H:%M} is outside the requested"
+                            f" day ({_clock(earliest)}-{_clock(latest)})",
+                            day.date,
+                            stop.name,
+                        )
+
+        visited = {p.id for _, resolved in days for found in resolved for p in found}
+        for name in req.must_include:
+            wanted_places = self.reference.places_named(req.city, name)
+            if not wanted_places:
+                self.unverified.append(f"must-include {name!r}: no such place to look for")
+            elif not any(p.id in visited for p in wanted_places):
+                self._violate("constraint", f"must-include {name!r} is not in the plan")
+        for name in req.must_avoid:
+            avoided = self.reference.places_named(req.city, name)
+            if not avoided:
+                self.unverified.append(f"must-avoid {name!r}: no such place to look for")
+            for day, resolved in days:
+                for stop, found in zip(day.stops, resolved, strict=True):
+                    if found and all(p in avoided for p in found):
+                        self._violate(
+                            "constraint", f"must-avoid {name!r} is in the plan", day.date, stop.name
+                        )
+
     def _violate(
         self, kind: ViolationKind, detail: str, day: date | None = None, stop: str | None = None
     ) -> None:
@@ -223,6 +278,10 @@ class _Checker:
 
 
 # --- time helpers -------------------------------------------------------------------------------
+
+
+def _clock(minutes: int) -> str:
+    return f"{minutes // 60 % 24:02d}:{minutes % 60:02d}"
 
 
 def _minutes(t: time) -> int:

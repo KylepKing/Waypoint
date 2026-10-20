@@ -1,0 +1,16 @@
+{
+  "id": "medium-creole-food",
+  "difficulty": "medium",
+  "snapshot_date": "2026-10-13",
+  "request": "Two nights in New Orleans from December 3, couple, $1,000. It is all about the Creole food for us.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 100000,
+    "start_date": "2026-12-03",
+    "nights": 2
+  },
+  "interests": [
+    "Creole food"
+  ]
+}

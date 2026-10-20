@@ -38,6 +38,7 @@ class BatchResult:
     content: str | None  # the assistant message, or None when the request failed
     error: str | None
     cost_usd: float
+    tokens: int = 0  # prompt plus completion, as the provider reports them
 
 
 class BatchFailed(RuntimeError):
@@ -203,5 +204,7 @@ def _result(raw: dict[str, Any]) -> BatchResult:
         return BatchResult(raw["custom_id"], None, json.dumps(error), 0.0)
     choice = (body.get("choices") or [{}])[0]
     content = (choice.get("message") or {}).get("content")
-    cost = float((body.get("usage") or {}).get("cost") or 0.0)
-    return BatchResult(raw["custom_id"], content, None, cost)
+    usage = body.get("usage") or {}
+    cost = float(usage.get("cost") or 0.0)
+    tokens = int(usage.get("total_tokens") or 0)
+    return BatchResult(raw["custom_id"], content, None, cost, tokens)

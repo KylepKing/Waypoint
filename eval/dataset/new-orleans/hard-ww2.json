@@ -1,0 +1,21 @@
+{
+  "id": "hard-ww2",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "Solo, two nights from Jan 7, 2027, $800. Military history and museums, a good lunch spot each day, and the WWII Museum is the reason I am coming.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 1,
+    "budget_cents": 80000,
+    "start_date": "2027-01-07",
+    "nights": 2,
+    "must_include": [
+      "The National World War II Museum"
+    ]
+  },
+  "interests": [
+    "military history",
+    "museums",
+    "lunch spots"
+  ]
+}

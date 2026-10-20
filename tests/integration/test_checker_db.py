@@ -79,7 +79,13 @@ def test_db_reference_end_to_end(conn: psycopg.Connection[Any]) -> None:
         ]
     )
     report = check(plan, request, reference)
-    assert report.counts() == {"hallucinated": 1, "hours": 1, "travel": 1, "budget": 1}
+    assert report.counts() == {
+        "hallucinated": 1,
+        "hours": 1,
+        "travel": 1,
+        "budget": 1,
+        "constraint": 0,
+    }
     kinds = {(v.kind, v.stop) for v in report.violations}
     assert ("hallucinated", "Far Away Fort") in kinds  # exists, but in another city
     assert ("hours", "Glasshouse Garden") in kinds  # closed by the dated exception

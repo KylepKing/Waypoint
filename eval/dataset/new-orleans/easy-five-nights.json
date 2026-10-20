@@ -1,0 +1,13 @@
+{
+  "id": "easy-five-nights",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "Five nights in New Orleans for two, starting March 8, 2027. Budget is $2,500.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 250000,
+    "start_date": "2027-03-08",
+    "nights": 5
+  }
+}

@@ -65,6 +65,35 @@ Later phases call it per request; to try it by hand:
 docker compose run --rm worker python -m backend.pipeline.matrix new-orleans --category attraction --limit 40
 ```
 
+## Evaluation
+
+`eval/` scores itineraries from any planner against the database, so different planners can be
+compared on the same trip requests (spec: Evaluation harness).
+
+- **Dataset**: one JSON file per request in `eval/dataset/<city>/`, each with the text a person would
+  type, the structured constraints it implies, a difficulty (easy, medium, hard) and the data
+  snapshot it was written against. Any city works; `python -m eval.dataset validate` checks every case
+  against the database.
+- **Checker** (`eval/checker.py`): flags made-up places, visits outside opening hours, gaps shorter
+  than the real travel time, plans over budget, and plans that ignore the request (wrong dates,
+  outside the requested hours, a must-include missing). What the database can't settle is listed as
+  unverified, not passed.
+- **Runner** (`eval/run_eval.py`): runs arms over the dataset and writes
+  `eval/results/<timestamp>/` with per-case results and a summary table.
+
+```bash
+docker compose --profile routing up -d osrm   # the checker fetches walking times it hasn't cached
+docker compose run --rm dev python -m eval.run_eval --arms baseline --limit 3
+docker compose run --rm dev python -m eval.run_eval --arms replay:eval/runs/mine
+```
+
+| Arm | What it is |
+|---|---|
+| `baseline` | One LLM call with the request and no tools. **Costs money** (the primary model); `--max-cost-usd` caps a run, $5 by default. |
+| `baseline_rag` | LLM with retrieval, no solver. Arrives with Phase 5. |
+| `waypoint` | The full pipeline. Arrives with Phases 5-7. |
+| `replay:<dir>` | Plans saved as `<dir>/<case id>.json` (a plan, or `{"infeasible": "why"}`), from any source. Free. |
+
 ## Checks
 
 Lint, type-check and tests run in a `dev` container with the repo mounted, so they behave the same on

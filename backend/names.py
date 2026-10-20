@@ -32,7 +32,7 @@ def spelling_score(a: str, b: str) -> float:
     "Orpheum Theater"). No shortened or longer forms: "Slice Pizzeria" is not "U-Slice Pizzeria".
     """
     na, nb = normalize_name(a), normalize_name(b)
-    if len(na.split()) != len(nb.split()):
+    if len(na.split()) != len(nb.split()) or not _words_agree(na, nb):
         return 0.0
     return float(fuzz.token_sort_ratio(na, nb))
 
@@ -48,8 +48,28 @@ def name_score(a: str, b: str, adjacent: bool = False) -> float:
     na, nb = normalize_name(a), normalize_name(b)
     if not na or not nb:
         return 0.0
+    if not adjacent and not _words_agree(na, nb):
+        return 0.0
     score = float(fuzz.token_sort_ratio(na, nb))
     short, long = sorted((na, nb), key=len)
     if adjacent or (len(short.split()) >= 2 and f" {short} " in f" {long} "):
         score = max(score, float(fuzz.token_set_ratio(na, nb)))
     return score
+
+
+# A word counts as present in the other name when it is at least this alike to one of its words:
+# "theatre"/"theater" (86), "vaughans"/"vaughns" (93) pass; "mint"/"inn" (57), "1"/"2" (0) don't.
+WORD_MIN_SCORE = 80
+
+
+def _words_agree(na: str, nb: str) -> bool:
+    """Every word of the name with fewer words has a close match among the other's words.
+
+    The whole-name score alone lets a shared prefix carry a different name: "New Orleans Mint"
+    scores 90 against "New Orleans Inn", "Lafayette Cemetery 1" ~95 against "... 2", and "W New
+    Orleans French Quarter" 90 against "Wyndham New Orleans French Quarter". Names that differ
+    only in spacing ("SukhoThai" / "Sukho Thai") agree."""
+    if na.replace(" ", "") == nb.replace(" ", ""):
+        return True
+    fewer, more = sorted((na.split(), nb.split()), key=len)
+    return all(any(fuzz.ratio(w, other) >= WORD_MIN_SCORE for other in more) for w in fewer)

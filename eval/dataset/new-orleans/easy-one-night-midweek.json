@@ -1,0 +1,13 @@
+{
+  "id": "easy-one-night-midweek",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "One night in New Orleans on Wednesday Nov 4 for work, with a free day to explore. Under $250 please.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 1,
+    "budget_cents": 25000,
+    "start_date": "2026-11-04",
+    "nights": 1
+  }
+}

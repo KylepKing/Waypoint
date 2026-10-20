@@ -1,0 +1,16 @@
+{
+  "id": "medium-nightlife",
+  "difficulty": "medium",
+  "snapshot_date": "2026-10-13",
+  "request": "Four of us, two nights from Jan 29, 2027, $1,600. We are here for the bars and nightlife.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 4,
+    "budget_cents": 160000,
+    "start_date": "2027-01-29",
+    "nights": 2
+  },
+  "interests": [
+    "bars and nightlife"
+  ]
+}

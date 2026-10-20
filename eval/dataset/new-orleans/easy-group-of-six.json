@@ -1,0 +1,13 @@
+{
+  "id": "easy-group-of-six",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "Six friends, two nights in New Orleans from Feb 19, 2027. Group budget $3,000.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 6,
+    "budget_cents": 300000,
+    "start_date": "2027-02-19",
+    "nights": 2
+  }
+}

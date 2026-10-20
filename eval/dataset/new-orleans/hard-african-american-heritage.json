@@ -1,0 +1,22 @@
+{
+  "id": "hard-african-american-heritage",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "Three nights for two from Nov 5, $1,300. African American history, jazz heritage and neighborhood food. Include the New Orleans African American Museum and the Jazz Museum.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 130000,
+    "start_date": "2026-11-05",
+    "nights": 3,
+    "must_include": [
+      "New Orleans African American Museum",
+      "New Orleans Jazz Museum"
+    ]
+  },
+  "interests": [
+    "African American history",
+    "jazz heritage",
+    "neighborhood food"
+  ]
+}

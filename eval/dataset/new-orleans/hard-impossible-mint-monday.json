@@ -1,0 +1,23 @@
+{
+  "id": "hard-impossible-mint-monday",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "One night on Monday, Nov 9, solo, $300. Coins, history and architecture, and the one thing I need to see is the New Orleans Mint.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 1,
+    "budget_cents": 30000,
+    "start_date": "2026-11-09",
+    "nights": 1,
+    "must_include": [
+      "New Orleans Mint"
+    ]
+  },
+  "interests": [
+    "coins",
+    "history",
+    "architecture"
+  ],
+  "expect_feasible": false,
+  "notes": "The Mint is closed on Mondays, the only day of the trip."
+}
