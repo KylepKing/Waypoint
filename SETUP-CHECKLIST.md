@@ -22,7 +22,8 @@ Locked on 2026-09-29. Full rationale and the resulting schema deltas are in **[D
 | 5 | Models | `anthropic/claude-opus-5` primary, `anthropic/claude-haiku-4.5` for extraction — **via OpenRouter** |
 | 6 | Frontend | Port `index.html` to React + Vite + Tailwind + TanStack Query at Phase 9 |
 | 7 | Map tiles | CARTO for dev, behind `VITE_MAP_TILE_URL`; provider chosen at launch |
-| 8 | Uncovered cities | Built on demand at request time (new Phase 8b); walking times are LLM estimates, labeled |
+| 8 | Uncovered cities | Built on demand at request time (new Phase 8b); walking times are LLM estimates, labeled; paid lookups capped |
+| 9 | Currency | Destination's currency plus the user's home-currency equivalent; home currency detected from their region |
 
 **Nine deltas to the spec follow from these** — see the end of `DECISIONS.md`. The load-bearing ones:
 `vector(768)` not `vector(1536)`; a new `osm_features` table; `aspects.py` becomes SQL rather than an LLM

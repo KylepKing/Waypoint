@@ -4,7 +4,7 @@ Decisions that shape the schema, the Docker files, or the licence footing. Recor
 future change is a deliberate reversal rather than a rediscovery.
 
 Decided 2026-09-29. Supersedes §0 of `SETUP-CHECKLIST.md`. Decision 5 revised 2026-10-13 (OpenRouter).
-Decision 8 added 2026-10-20 (on-demand cities).
+Decisions 8 and 9 added 2026-10-20 (on-demand cities, currency).
 
 | # | Decision | Choice |
 |---|---|---|
@@ -15,7 +15,8 @@ Decision 8 added 2026-10-20 (on-demand cities).
 | 5 | Models | `anthropic/claude-opus-5` primary, `anthropic/claude-haiku-4.5` for extraction — **via OpenRouter** |
 | 6 | Frontend | Port `index.html` to React + Vite + Tailwind + TanStack Query |
 | 7 | Map tiles | CARTO for dev, behind `VITE_MAP_TILE_URL`; provider chosen at launch |
-| 8 | Uncovered cities | Built on demand from online sources, then planned by the same pipeline; walking times are LLM estimates, labeled as such |
+| 8 | Uncovered cities | Built on demand from online sources, then planned by the same pipeline; walking times are LLM estimates, labeled as such; paid lookups capped |
+| 9 | Currency | Prices in the destination's currency, plus the equivalent in the user's home currency, detected from their region |
 
 ---
 
@@ -268,13 +269,40 @@ times a detour factor; that is a change to this decision, not part of it.
 
 - **Latency**: the first request for an uncovered city takes minutes, not seconds. It runs as a
   background job with progress events, which the job queue and SSE stream (Phase 7) already support.
-- **Cost**: online hours lookups are paid per place, so the build needs a per-request spending cap,
-  and candidates should be narrowed before lookups, not after.
-- **Currency**: budgets are stored in cents with no currency today, which assumes US dollars. Trips to
-  other countries need a currency on the trip and on prices. Add it before on-demand cities ship.
+- **Lookup cap** (user decision): Google Places lookups for an on-demand city are capped, both per
+  build and per month, so an uncovered city can never run up an open-ended bill:
+  `ON_DEMAND_MAX_PLACES_LOOKUPS` (per build, default 30) and `PLACES_MONTHLY_BUDGET_USD` (all builds).
+  Narrow the candidates first and look up only the shortlist. At the cap, the build carries on
+  without more lookups and the places it couldn't check are marked unverified; it never fails for it.
+- **Currency**: see decision 9. It must land before on-demand cities ship, since those are the trips
+  most likely to be abroad.
 - **Schema**: `cities` needs to record whether a city is curated or on-demand, and `travel_times` (or
   the trip) needs to record that a time is estimated. The trip's `mode` stays `full`; the estimate is a
   separate flag, so the existing mode values keep their meaning.
+
+## 9. Currency — the destination's prices, with the user's home equivalent
+
+Decided 2026-10-20. Applies to every trip, curated or not.
+
+- **Home currency** comes from the user's region, the way other sites infer it: the browser's
+  language and region settings (`Accept-Language`, `Intl` in the page), and the country the request
+  comes from, which the hosting edge reports from the IP address. Cookies don't carry location by
+  themselves; the detected choice is *remembered* in a cookie, and the user can change it.
+- **Trip currency** is the destination country's currency, derived from `cities.country` (ISO 4217
+  via the standard Unicode CLDR territory data, so it works for any country).
+- **Display**: every price is shown in the destination's currency, and when that differs from the
+  home currency, with the current equivalent next to it: "€24 (≈ $26)". The same currency shows once.
+- **Exchange rates**: a free daily reference-rate source, fetched once a day and cached, with the
+  rate date shown next to converted amounts. **[VERIFY]** the provider (coverage of every currency,
+  terms) when this is built.
+- **Budget**: the user states a budget in their home currency (or names another). The budget
+  packager converts every price into the budget's currency with the cached rate before comparing.
+- **Reproducibility**: the trip records the exchange-rate date it was planned with, as it records the
+  data snapshot, so the checker and the eval compare against the same rates.
+- **Schema**: money becomes an amount in minor units *plus* an ISO 4217 code, on prices and on trips
+  (`budget`), because not every currency has cents (yen has none, some currencies have three
+  decimal places). `trips` gains `home_currency` and the exchange-rate date. Today's `*_cents`
+  columns become `*_minor` with a currency.
 
 ## Consolidated deltas to the spec
 
@@ -294,5 +322,7 @@ ingest, aspects, Wikivoyage and retrieval code.
 9. LLM calls go through OpenRouter (`OPENROUTER_API_KEY`, `LLM_BASE_URL`) using the Chat Completions
    format — the spec's "Anthropic or OpenAI API" row becomes OpenRouter
 10. Uncovered cities get an on-demand build (decision 8): a new Phase 8b, a step on the degradation
-    ladder before basic mode, estimated travel times labeled as such, and a currency on trips and
-    prices
+    ladder before basic mode, estimated travel times labeled as such, and capped paid lookups
+11. Money carries a currency (decision 9): `*_cents` columns become minor units plus an ISO 4217
+    code, trips record home currency and exchange-rate date, and prices display in the destination's
+    currency with the home-currency equivalent

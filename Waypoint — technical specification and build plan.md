@@ -652,7 +652,10 @@ version of it on the spot: places from OpenStreetMap's live Overpass API through
 rules and hours parser, the city's Wikivoyage page, hours from the Phase 8 providers, and walking
 times estimated by the LLM and stored as estimates. Then plan with the normal pipeline. Includes the
 `curated | on_demand` flag on cities, estimated travel times marked in the schema and in the response,
-a spending cap on online lookups, and currency on trips and prices.
+and capped paid lookups (`ON_DEMAND_MAX_PLACES_LOOKUPS` per build, `PLACES_MONTHLY_BUDGET_USD` in
+total). Needs currency support first (DECISIONS.md, decision 9): money as minor units plus an ISO 4217
+code, the user's home currency detected from their region, and prices shown in the destination's
+currency with the home equivalent.
 
 *Done when*: a request for an uncovered city returns a plan whose hours and budget pass the checker,
 whose travel times are reported as unverified estimates, and whose response says so; and a second
