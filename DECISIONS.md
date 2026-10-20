@@ -4,6 +4,7 @@ Decisions that shape the schema, the Docker files, or the licence footing. Recor
 future change is a deliberate reversal rather than a rediscovery.
 
 Decided 2026-09-29. Supersedes §0 of `SETUP-CHECKLIST.md`. Decision 5 revised 2026-10-13 (OpenRouter).
+Decision 8 added 2026-10-20 (on-demand cities).
 
 | # | Decision | Choice |
 |---|---|---|
@@ -14,6 +15,7 @@ Decided 2026-09-29. Supersedes §0 of `SETUP-CHECKLIST.md`. Decision 5 revised 2
 | 5 | Models | `anthropic/claude-opus-5` primary, `anthropic/claude-haiku-4.5` for extraction — **via OpenRouter** |
 | 6 | Frontend | Port `index.html` to React + Vite + Tailwind + TanStack Query |
 | 7 | Map tiles | CARTO for dev, behind `VITE_MAP_TILE_URL`; provider chosen at launch |
+| 8 | Uncovered cities | Built on demand from online sources, then planned by the same pipeline; walking times are LLM estimates, labeled as such |
 
 ---
 
@@ -215,6 +217,65 @@ prototype's raster `style` block — so keep that block isolated in one module.
 
 ---
 
+## 8. Uncovered cities — built on demand, not basic mode
+
+Waypoint should plan a trip anywhere, not only in the curated cities. Decided 2026-10-20.
+
+Three kinds of city, from best data to least:
+
+| | Curated city | On-demand city | Basic mode |
+|---|---|---|---|
+| How it gets data | Offline pipeline: OSM extract, Wikivoyage, OSRM graph (Phase 2) | Built during the first request for it, from online sources (below) | None |
+| Opening hours | OSM, checked live before solving (Phase 8) | Online lookups (Phase 8 providers) | Not checked |
+| Walking times | Real, from our OSRM graph | **LLM estimates, labeled as estimates** | Not checked |
+| Solver, budget, checker | Yes | Yes | No |
+| When | Default | The city isn't curated | Even the on-demand build failed |
+
+So a request for an uncovered city no longer drops straight to basic mode. It gets a lightweight version
+of the city built on the spot, and then the normal pipeline plans it. Basic mode stays as the last
+resort on the degradation ladder.
+
+### The on-demand build
+
+1. **Places**: OpenStreetMap's live query service (Overpass) for the trip's area, run through the
+   same category rules and hours parser as the curated pipeline (`pipeline/osm_tags.py`,
+   `pipeline/parse_hours.py`), plus the city's Wikivoyage page through the Wikivoyage API.
+2. **Fill gaps online**: the Phase 8 verification providers look up hours and status for the
+   candidates that need them.
+3. **Walking times**: estimated by the LLM, with no routing API calls (user decision: no paid
+   routing for cities we don't have). Stored as `travel_times` rows marked as estimates.
+4. **Plan** with the same retrieval, solver chain and checker.
+5. **Save** what was gathered, so the next request for that city is fast. A city asked for often can
+   later be promoted to curated by running the full offline pipeline for it.
+
+### What it costs in guarantees
+
+The spec promises that travel time between stops "is real, not estimated by a language model". That
+promise holds for curated cities and **does not hold for on-demand ones**, and the plan must say so
+rather than downgrade silently (the spec's rule for basic mode):
+
+- The trip records that its travel times are estimates, and the response and UI say so, in the way
+  basic mode is labeled.
+- The checker treats estimated travel times as unverified, not as checked.
+- Opening hours, budget and the rest of the solver's guarantees still apply, since they rest on
+  gathered data, not on the estimates.
+
+An LLM estimate is a judgment call that can be off by a wide margin for an unfamiliar street grid. If
+estimates prove unreliable, a free alternative that still makes no API calls is straight-line distance
+times a detour factor; that is a change to this decision, not part of it.
+
+### Other notes
+
+- **Latency**: the first request for an uncovered city takes minutes, not seconds. It runs as a
+  background job with progress events, which the job queue and SSE stream (Phase 7) already support.
+- **Cost**: online hours lookups are paid per place, so the build needs a per-request spending cap,
+  and candidates should be narrowed before lookups, not after.
+- **Currency**: budgets are stored in cents with no currency today, which assumes US dollars. Trips to
+  other countries need a currency on the trip and on prices. Add it before on-demand cities ship.
+- **Schema**: `cities` needs to record whether a city is curated or on-demand, and `travel_times` (or
+  the trip) needs to record that a time is estimated. The trip's `mode` stays `full`; the estimate is a
+  separate flag, so the existing mode values keep their meaning.
+
 ## Consolidated deltas to the spec
 
 Apply these when writing Phase 1 and Phase 2 code:
@@ -232,3 +293,6 @@ ingest, aspects, Wikivoyage and retrieval code.
 8. bge query/document prefix asymmetry handled in `retrieval/queries.py`
 9. LLM calls go through OpenRouter (`OPENROUTER_API_KEY`, `LLM_BASE_URL`) using the Chat Completions
    format — the spec's "Anthropic or OpenAI API" row becomes OpenRouter
+10. Uncovered cities get an on-demand build (decision 8): a new Phase 8b, a step on the degradation
+    ladder before basic mode, estimated travel times labeled as such, and a currency on trips and
+    prices

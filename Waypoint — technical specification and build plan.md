@@ -11,13 +11,14 @@ The design principle is a split of labor. The LLM handles language: turning a re
 ### What the system guarantees
 
 - No stop is scheduled outside its opening hours for that specific date
-- Travel time between consecutive stops is real, not estimated by a language model
+- Travel time between consecutive stops is real, not estimated by a language model (curated cities; an on-demand city's times are LLM estimates and say so, per DECISIONS.md decision 8)
 - The plan's total cost is at or under the stated budget
 - If no feasible plan exists, the system says so and names the constraint that broke, rather than inventing one
 
 ### Scope for v1
 
 - One or two cities, with a pre-built knowledge base per city
+- Any other city through an on-demand build at request time, with LLM-estimated travel times labeled as estimates (DECISIONS.md, decision 8)
 - Single-city trips only, no intercity or flight routing
 - Walking and transit-estimate travel modes
 - Estimated prices only; live prices come from the booking partner after click-through
@@ -530,6 +531,8 @@ Failure is handled as a ladder, so a small problem does not drop the user all th
 | Solver returns infeasible | Relax the lowest-priority constraint, report what was dropped | `full` |
 | Routing solver times out or errors | Greedy scheduler | `degraded` |
 | Retrieval returns too few candidates | Widen the radius once, then degrade | `degraded` |
+| City not curated | On-demand build (DECISIONS.md, decision 8), then the normal pipeline | `full`, flagged as estimated travel times |
+| On-demand build fails | Basic mode | `basic` |
 | Database or retrieval failure | Basic mode | `basic` |
 | Two or more stages failed | Basic mode | `basic` |
 | LLM gateway exhausts retries | Basic mode, or fail if even that call fails | `basic` |
@@ -641,6 +644,19 @@ Procrastinate integration, the endpoints table, progress events over `LISTEN/NOT
 Provider interface plus two implementations, the isolated schema-constrained extractor, the reconciler writing exceptions rows, corroboration rules, caching, and concurrency limits.
 
 *Done when*: a seeded page containing an injection string produces either a valid `Finding` or nothing, and never changes anything outside the allowed fields. Write that as a test.
+
+### Phase 8b — On-demand cities
+
+Added by DECISIONS.md, decision 8. When a request names a city that isn't curated, build a lightweight
+version of it on the spot: places from OpenStreetMap's live Overpass API through the existing category
+rules and hours parser, the city's Wikivoyage page, hours from the Phase 8 providers, and walking
+times estimated by the LLM and stored as estimates. Then plan with the normal pipeline. Includes the
+`curated | on_demand` flag on cities, estimated travel times marked in the schema and in the response,
+a spending cap on online lookups, and currency on trips and prices.
+
+*Done when*: a request for an uncovered city returns a plan whose hours and budget pass the checker,
+whose travel times are reported as unverified estimates, and whose response says so; and a second
+request for the same city reuses the saved data instead of rebuilding it.
 
 ### Phase 9 — Frontend
 
