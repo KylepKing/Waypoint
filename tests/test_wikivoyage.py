@@ -1,15 +1,13 @@
 import json
 
 from backend.llm.gateway import _result
+from backend.names import name_score, normalize_name, spelling_score
 from backend.pipeline.ingest_wikivoyage import description_request, osm_description
 from backend.pipeline.wikivoyage import (
     Listing,
     PlaceRef,
     extract_listings,
     match,
-    name_score,
-    normalize_name,
-    spelling_score,
 )
 
 PAGE = "New Orleans/French Quarter"
