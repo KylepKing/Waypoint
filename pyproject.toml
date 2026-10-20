@@ -16,8 +16,9 @@ dependencies = [
 ]
 
 [dependency-groups]
-# The api image installs none of these groups (`--no-default-groups`), so it never ships the
-# pipeline's OSM reader, torch or scikit-learn. An `eval` group arrives with Phase 4.
+# The api image installs none of these groups (`--no-default-groups`). `pipeline` is everything the
+# worker runs: the offline pipeline (OSM reader, torch) and the solvers (OR-Tools, scikit-learn),
+# which must never run in the api process. An `eval` group arrives with Phase 4.
 dev = [
     "httpx2>=2.13.1",
     "import-linter>=2.1",
@@ -32,8 +33,10 @@ dev = [
 pipeline = [
     "holidays>=0.106",
     "mwparserfromhell>=0.7.2",
+    "ortools>=9.15.6755",
     "osmium>=4.3.1",
     "rapidfuzz>=3.14.6",
+    "scikit-learn>=1.9.1",
     "sentence-transformers>=6.1.0",
     "shapely>=2.2.0",
     "torch>=2.14.1",
@@ -78,6 +81,11 @@ python_version = "3.12"
 strict = true
 files = ["backend", "alembic", "tests"]
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# Neither ships type information.
+module = ["ortools.*", "sklearn.*"]
+ignore_missing_imports = true
 
 # --- tests ---
 [tool.pytest.ini_options]
