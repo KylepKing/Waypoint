@@ -1,0 +1,16 @@
+{
+  "id": "medium-quiet",
+  "difficulty": "medium",
+  "snapshot_date": "2026-10-13",
+  "request": "Three nights from March 17, 2027, for two. We would like a quiet, relaxed trip, nowhere too loud. Budget $1,300.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 130000,
+    "start_date": "2027-03-17",
+    "nights": 3
+  },
+  "interests": [
+    "quiet places"
+  ]
+}

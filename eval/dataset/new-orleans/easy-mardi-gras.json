@@ -1,0 +1,14 @@
+{
+  "id": "easy-mardi-gras",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "Coming for Mardi Gras! Feb 8-10, 2027, two of us, $1,200 total.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 120000,
+    "start_date": "2027-02-08",
+    "nights": 2
+  },
+  "notes": "Mardi Gras (Feb 9) is a Louisiana public holiday."
+}

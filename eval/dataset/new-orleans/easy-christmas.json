@@ -1,0 +1,14 @@
+{
+  "id": "easy-christmas",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "We will be in New Orleans for Christmas, Dec 24-26, two people, about $1,000 to spend.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 100000,
+    "start_date": "2026-12-24",
+    "nights": 2
+  },
+  "notes": "Christmas Eve and Christmas Day: many places close or keep holiday hours."
+}

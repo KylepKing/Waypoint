@@ -1,0 +1,21 @@
+{
+  "id": "hard-food-history-cocktails",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "Two nights for two from Dec 10, $1,100. Food history, jazz and cocktails. The Southern Food & Beverage Museum is a must.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 110000,
+    "start_date": "2026-12-10",
+    "nights": 2,
+    "must_include": [
+      "Southern Food & Beverage Museum"
+    ]
+  },
+  "interests": [
+    "food history",
+    "jazz",
+    "cocktails"
+  ]
+}

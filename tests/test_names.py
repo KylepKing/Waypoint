@@ -19,3 +19,21 @@ def test_scores() -> None:
     assert name_score("Napoleon House", "Napoleon House Bar") == 100
     assert name_score("Bar", "Bar Tonique") < 85
     assert spelling_score("Musée d'Orsay", "Musee d Orsay") == 100
+
+
+def test_a_shared_prefix_does_not_carry_a_different_name() -> None:
+    assert name_score("New Orleans Mint", "New Orleans Inn") < 85
+    assert spelling_score("Lafayette Cemetery #1", "Lafayette Cemetery #2") < 85
+    assert name_score("Grand Hotel Paris", "Grand Hotel Pariser") >= 85  # a slip, not a new word
+    assert name_score("W New Orleans French Quarter", "Wyndham New Orleans French Quarter") < 85
+    assert name_score("Sukho Thai", "SukhoThai") >= 85  # spacing only
+
+
+def test_spelling_variants_still_match() -> None:
+    for a, b in [
+        ("Orpheum Theatre", "Orpheum Theater"),
+        ("Vaughan's Lounge", "Vaughn's Lounge"),
+        ("La Petit Grocery", "La Petite Grocery"),
+        ("Mahony's Po-Boy Shop", "Mahoney's Po-boy Shop"),
+    ]:
+        assert spelling_score(a, b) >= 90, (a, b)

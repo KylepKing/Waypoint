@@ -61,7 +61,13 @@ def test_a_sound_plan_passes_with_nothing_unverified() -> None:
     report = run(SOUND, request(budget=100_000))
     assert report.passed, report.violations
     assert report.unverified == ()
-    assert report.counts() == {"hallucinated": 0, "hours": 0, "travel": 0, "budget": 0}
+    assert report.counts() == {
+        "hallucinated": 0,
+        "hours": 0,
+        "travel": 0,
+        "budget": 0,
+        "constraint": 0,
+    }
 
 
 # --- Phase 4 done-when: one deliberately broken plan per violation type ---------------------------
@@ -76,7 +82,11 @@ BROKEN = {
         [stop("Harbour Museum", "10:00", "11:00")], hotel=PlannedHotel(name="Quayside Inn")
     ),
 }
-BROKEN_REQUEST = {"budget": request(budget=5000)}  # one night alone is $100
+BROKEN["constraint"] = plan([stop("Harbour Museum", "10:00", "11:00")])
+BROKEN_REQUEST = {
+    "budget": request(budget=5000),  # one night alone is $100
+    "constraint": TripRequest(city=CITY, must_include=["Lantern Park"]),
+}
 
 
 @pytest.mark.parametrize("kind", list(BROKEN))
@@ -257,3 +267,44 @@ def test_the_city_comes_from_the_request() -> None:
         run(plan([stop("Harbour Museum", "10:00", "11:00")]), elsewhere).count("hallucinated") == 1
     )
     assert CITY != "new-orleans"
+
+
+# --- constraints: what was asked for -------------------------------------------------------------
+
+
+def trip(**kw: object) -> TripRequest:
+    return TripRequest(city=CITY, **kw)
+
+
+def test_plan_days_must_match_the_trip_dates() -> None:
+    two_days = plan(
+        [stop("Lantern Park", "10:00", "11:00")], [stop("Lantern Park", "10:00", "11:00")]
+    )
+    assert run(two_days, trip(start_date=MON, nights=2)).passed
+    (short,) = run(two_days, trip(start_date=MON, nights=3)).violations
+    assert short.kind == "constraint" and "missing 2031-06-04" in short.detail
+    (shifted,) = run(two_days, trip(start_date=TUE, nights=2)).violations
+    assert (
+        "missing 2031-06-04" in shifted.detail and "outside the trip 2031-06-02" in shifted.detail
+    )
+
+
+def test_stops_stay_inside_the_requested_day() -> None:
+    p = plan([stop("Blue Door Cafe", "07:30", "08:30"), stop("Night Owl Bar", "21:00", "22:30")])
+    report = run(p, trip(day_start=t("09:00"), day_end=t("22:00")))
+    assert report.count("constraint") == 2
+    assert run(p, trip(day_start=t("07:00"), day_end=t("23:00"))).passed
+
+
+def test_must_include_and_must_avoid() -> None:
+    p = plan([stop("Harbour Museum", "10:00", "11:00"), stop("Lantern Park", "11:15", "12:00")])
+    assert run(p, trip(must_include=["lantern park"], must_avoid=["Night Owl Bar"])).passed
+    report = run(p, trip(must_include=["Night Owl Bar"], must_avoid=["Harbour Museum"]))
+    assert report.count("constraint") == 2
+    assert {v.stop for v in report.violations} == {None, "Harbour Museum"}
+
+
+def test_constraint_naming_an_unknown_place_is_unverified() -> None:
+    report = run(SOUND, trip(must_include=["Castle of Nowhere"]))
+    assert report.passed
+    assert report.unverified == ("must-include 'Castle of Nowhere': no such place to look for",)

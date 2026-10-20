@@ -1,0 +1,21 @@
+{
+  "id": "hard-jazz-history-food",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "Three nights for two from Nov 19. We want live jazz, history and great Creole food, and we have to see Preservation Hall. $1,600 total.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 160000,
+    "start_date": "2026-11-19",
+    "nights": 3,
+    "must_include": [
+      "Preservation Hall"
+    ]
+  },
+  "interests": [
+    "live jazz",
+    "history",
+    "Creole food"
+  ]
+}

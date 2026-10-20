@@ -1,0 +1,18 @@
+{
+  "id": "medium-early-days",
+  "difficulty": "medium",
+  "snapshot_date": "2026-10-13",
+  "request": "Two nights from April 15, 2027, solo, $700. I am an early riser: start my days at 7am and have me done by 7pm.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 1,
+    "budget_cents": 70000,
+    "start_date": "2027-04-15",
+    "nights": 2,
+    "day_start": "07:00",
+    "day_end": "19:00"
+  },
+  "interests": [
+    "early starts"
+  ]
+}

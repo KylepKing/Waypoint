@@ -1,0 +1,16 @@
+{
+  "id": "medium-history-museums",
+  "difficulty": "medium",
+  "snapshot_date": "2026-10-13",
+  "request": "Solo trip, two nights from Jan 21, 2027. I love history museums. $700 budget.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 1,
+    "budget_cents": 70000,
+    "start_date": "2027-01-21",
+    "nights": 2
+  },
+  "interests": [
+    "history museums"
+  ]
+}

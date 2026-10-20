@@ -1,0 +1,21 @@
+{
+  "id": "hard-mardi-gras-culture",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "Mardi Gras, Feb 8-10, 2027, two of us, $1,400. Mardi Gras culture, museums and music. We have to see the Presbytere Mardi Gras exhibit.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 140000,
+    "start_date": "2027-02-08",
+    "nights": 2,
+    "must_include": [
+      "The Presbytère"
+    ]
+  },
+  "interests": [
+    "Mardi Gras culture",
+    "museums",
+    "music"
+  ]
+}

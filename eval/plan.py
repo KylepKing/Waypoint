@@ -41,9 +41,22 @@ class Plan(BaseModel):
 
 class TripRequest(BaseModel):
     """What was asked for: the parts the checker holds a plan to. The full request format, with
-    the free-text request and preferences, is the dataset's (eval/dataset)."""
+    the free-text request and preferences, is the dataset's (eval/dataset.py). Everything after
+    `travel_mode` is optional, and only checked when given."""
 
     city: str  # a cities.slug
     travelers: int = Field(default=1, ge=1)
     budget_cents: int | None = Field(default=None, ge=0)
     travel_mode: str = "walk"  # travel_times.mode
+    start_date: date | None = None
+    nights: int | None = Field(default=None, ge=1)  # one planned day per night, as the solver plans
+    day_start: time | None = None
+    day_end: time | None = None
+    must_include: list[str] = []  # place names
+    must_avoid: list[str] = []  # place names
+
+    @property
+    def dates(self) -> list[date] | None:
+        if self.start_date is None or self.nights is None:
+            return None
+        return [date.fromordinal(self.start_date.toordinal() + i) for i in range(self.nights)]

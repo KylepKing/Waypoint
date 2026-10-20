@@ -1,0 +1,23 @@
+{
+  "id": "hard-family-hands-on",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "Family of four, three nights from April 1, 2027, $2,000. Kids, animals and hands-on museums; definitely the Insectarium and the Children's Museum. Kids need to be back by 8pm.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 4,
+    "budget_cents": 200000,
+    "start_date": "2027-04-01",
+    "nights": 3,
+    "day_end": "20:00",
+    "must_include": [
+      "Audubon Insectarium",
+      "Louisiana Children's Museum"
+    ]
+  },
+  "interests": [
+    "kids",
+    "animals",
+    "hands-on museums"
+  ]
+}

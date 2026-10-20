@@ -1,0 +1,13 @@
+{
+  "id": "easy-backpacker",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "Backpacking through - 3 nights in New Orleans from Jan 12, 2027, and I only have $300 for everything.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 1,
+    "budget_cents": 30000,
+    "start_date": "2027-01-12",
+    "nights": 3
+  }
+}

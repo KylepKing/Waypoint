@@ -1,0 +1,22 @@
+{
+  "id": "hard-art-and-houses",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "Three nights for two from March 3, 2027, $1,500. Art, historic houses and gardens; we must see the New Orleans Museum of Art and Longue Vue House and Gardens.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 150000,
+    "start_date": "2027-03-03",
+    "nights": 3,
+    "must_include": [
+      "New Orleans Museum of Art",
+      "Longue Vue House and Gardens"
+    ]
+  },
+  "interests": [
+    "art",
+    "historic houses",
+    "gardens"
+  ]
+}

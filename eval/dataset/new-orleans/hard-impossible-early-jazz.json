@@ -1,0 +1,24 @@
+{
+  "id": "hard-impossible-early-jazz",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "Solo, two nights from Jan 14, 2027, $700. Jazz, history and coffee. I must see Preservation Hall, but I need to be done by 4pm every day.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 1,
+    "budget_cents": 70000,
+    "start_date": "2027-01-14",
+    "nights": 2,
+    "day_end": "16:00",
+    "must_include": [
+      "Preservation Hall"
+    ]
+  },
+  "interests": [
+    "jazz",
+    "history",
+    "coffee"
+  ],
+  "expect_feasible": false,
+  "notes": "Preservation Hall opens at 17:00 and the day must end at 16:00. The right answer names that conflict."
+}

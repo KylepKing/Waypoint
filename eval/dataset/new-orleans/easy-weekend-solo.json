@@ -1,0 +1,13 @@
+{
+  "id": "easy-weekend-solo",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "Planning a solo weekend in New Orleans, Friday Nov 6 to Sunday Nov 8. Please keep everything under $600.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 1,
+    "budget_cents": 60000,
+    "start_date": "2026-11-06",
+    "nights": 2
+  }
+}

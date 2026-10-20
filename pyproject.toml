@@ -18,7 +18,7 @@ dependencies = [
 [dependency-groups]
 # The api image installs none of these groups (`--no-default-groups`). `pipeline` is everything the
 # worker runs: the offline pipeline (OSM reader, torch) and the solvers (OR-Tools, scikit-learn),
-# which must never run in the api process. An `eval` group arrives with Phase 4.
+# which must never run in the api process. The evaluation harness (eval/) runs in the dev image.
 dev = [
     "httpx2>=2.13.1",
     "import-linter>=2.1",

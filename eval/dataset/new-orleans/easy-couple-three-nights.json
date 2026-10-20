@@ -1,0 +1,13 @@
+{
+  "id": "easy-couple-three-nights",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "My partner and I are visiting New Orleans for three nights starting November 17th. Our total budget is $1,500.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 150000,
+    "start_date": "2026-11-17",
+    "nights": 3
+  }
+}

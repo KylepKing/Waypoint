@@ -1,0 +1,13 @@
+{
+  "id": "easy-family-of-four",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "Family of four, two nights in New Orleans from December 19. We can spend about $1,200 all in.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 4,
+    "budget_cents": 120000,
+    "start_date": "2026-12-19",
+    "nights": 2
+  }
+}
