@@ -79,7 +79,7 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "ASYNC", "RUF"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["backend", "alembic", "tests"]
+files = ["backend", "alembic", "eval", "tests"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
