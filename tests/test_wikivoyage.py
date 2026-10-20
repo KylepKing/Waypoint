@@ -109,13 +109,13 @@ def test_alt_name_is_tried() -> None:
 
 def test_osm_description() -> None:
     tags = {"amenity": "restaurant", "cuisine": "creole;sea_food", "addr:street": "Iberville St"}
-    assert osm_description("Acme", "restaurant", tags) == (
+    assert osm_description("Acme", "restaurant", tags, "New Orleans") == (
         "Acme is a restaurant serving creole, sea food on Iberville St in New Orleans."
     )
-    assert osm_description("Zoo", "attraction", {"tourism": "zoo"}) == (
-        "Zoo is a zoo in New Orleans."
+    assert osm_description("Zoo", "attraction", {"tourism": "zoo"}, "Lisbon") == (
+        "Zoo is a zoo in Lisbon."
     )
-    assert osm_description("Arts", "venue", {"amenity": "arts_centre"}).startswith(
+    assert osm_description("Arts", "venue", {"amenity": "arts_centre"}, "Osaka").startswith(
         "Arts is an arts centre"
     )
 
@@ -151,3 +151,11 @@ def test_tie_goes_to_the_fuller_listing() -> None:
     full = Listing("New Orleans", "see", "St. Louis Cathedral", "", None, None, "The oldest " * 20)
     place = PlaceRef("c", "St. Louis Cathedral", 29.9580, -90.0637)
     assert match([short, full], [place]) == {"c": full}
+
+
+def test_osm_description_names_the_place_city_not_a_fixed_one() -> None:
+    cafe = {"amenity": "cafe", "addr:city": "Vila Nova de Gaia"}
+    assert osm_description("Bar Azul", "restaurant", cafe, "Porto").endswith(
+        "in Vila Nova de Gaia."
+    )
+    assert "New Orleans" not in osm_description("Park", "attraction", {"leisure": "park"}, "Porto")

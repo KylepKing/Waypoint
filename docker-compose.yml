@@ -77,9 +77,10 @@ services:
     image: ghcr.io/project-osrm/osrm-backend:v6.0.0
     profiles: [routing]
     # osrm-routed caps /table at 100 coordinates by default and returns 400 above it.
+    # OSRM_GRAPH names the graph built by osrm-prepare (the extract's name); set it in .env.
     command: >
       osrm-routed --algorithm mld --max-table-size 1000
-      /data/osrm/louisiana-latest.osrm
+      /data/osrm/${OSRM_GRAPH:-louisiana-latest}.osrm
     volumes:
       - ./data/osrm:/data/osrm:ro
     ports:
