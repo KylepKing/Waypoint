@@ -1,0 +1,54 @@
+# Lint, type-check and test every pull request and every push to main, in the same `dev` container
+# used locally, against the same Postgres (pgvector + PostGIS) image. No secrets: tests never call
+# the LLM, so the OpenRouter key is a placeholder that only satisfies config validation.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Environment file
+        run: |
+          cp .env.example .env
+          sed -i 's/^OPENROUTER_API_KEY=.*/OPENROUTER_API_KEY=sk-or-ci-placeholder/' .env
+
+      - name: Build images
+        run: docker compose --profile tools build dev db
+
+      - name: Start the database
+        run: docker compose up -d --wait db
+
+      - name: Lint
+        run: docker compose run --rm -T dev ruff check .
+
+      - name: Format
+        run: docker compose run --rm -T dev ruff format --check .
+
+      - name: Types
+        run: docker compose run --rm -T dev mypy
+
+      - name: Module boundaries
+        run: docker compose run --rm -T dev lint-imports
+
+      - name: Migrations match the models
+        run: |
+          docker compose run --rm -T dev alembic upgrade head
+          docker compose run --rm -T dev alembic check
+
+      - name: Tests
+        run: docker compose run --rm -T dev pytest -q
+
+      - name: Evaluation dataset is well-formed
+        run: docker compose run --rm -T dev python -m eval.dataset validate --offline
