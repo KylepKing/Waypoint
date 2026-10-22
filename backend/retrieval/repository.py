@@ -6,16 +6,24 @@ One statement per search combines meaning (vector distance on the description em
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import psycopg
 from psycopg import sql
 
+from backend.pipeline.parse_hours import ExceptionRow, TimeSpan, WeeklyRow
 from backend.retrieval.queries import PlaceHit, PlaceQuery, QueryEmbedder
 
 
 class UnknownCity(LookupError):
     pass
+
+
+@dataclass
+class PlaceHours:
+    weekly: list[WeeklyRow] = field(default_factory=list)
+    exceptions: list[ExceptionRow] = field(default_factory=list)
 
 
 class PlaceRepository:
@@ -106,6 +114,37 @@ class PlaceRepository:
             self.conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")
             rows = self.conn.execute(statement, params).fetchall()
         return [_hit(row, query) for row in rows]
+
+    def hours(self, place_ids: Sequence[str]) -> dict[str, PlaceHours]:
+        """Each place's weekly opening rows and dated exceptions; places with none are absent."""
+        result: dict[str, PlaceHours] = {}
+        for pid, weekday, opens, closes, crosses, valid_from, valid_to in self.conn.execute(
+            "SELECT place_id::text, weekday, opens, closes, crosses_midnight, valid_from, valid_to"
+            " FROM opening_hours WHERE place_id = ANY(%s::uuid[])",
+            (list(place_ids),),
+        ):
+            row = WeeklyRow(weekday, TimeSpan(opens, closes, crosses), valid_from, valid_to)
+            result.setdefault(pid, PlaceHours()).weekly.append(row)
+        for pid, day, closed, opens, closes, crosses in self.conn.execute(
+            "SELECT place_id::text, exception_date, is_closed, opens, closes, crosses_midnight"
+            " FROM opening_hours_exceptions WHERE place_id = ANY(%s::uuid[])",
+            (list(place_ids),),
+        ):
+            span = None if closed else TimeSpan(opens, closes, crosses)
+            result.setdefault(pid, PlaceHours()).exceptions.append(ExceptionRow(day, span))
+        return result
+
+    def travel_seconds(
+        self, place_ids: Sequence[str], mode: str = "walk"
+    ) -> dict[tuple[str, str], int]:
+        """Stored travel times between every pair of these places that has one."""
+        rows = self.conn.execute(
+            "SELECT origin_id::text, dest_id::text, seconds FROM travel_times"
+            " WHERE mode = %(mode)s AND origin_id = ANY(%(ids)s::uuid[])"
+            " AND dest_id = ANY(%(ids)s::uuid[])",
+            {"mode": mode, "ids": list(place_ids)},
+        ).fetchall()
+        return {(a, b): s for a, b, s in rows}
 
     def _city_id(self, slug: str) -> Any:
         row = self.conn.execute("SELECT id FROM cities WHERE slug = %s", (slug,)).fetchone()
