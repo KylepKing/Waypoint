@@ -1,0 +1,137 @@
+"""Turn retrieved places into the solver's input: candidates with each trip date's opening hours,
+hotels, and a travel-time matrix. The bridge between retrieval (Phase 5) and the solvers (Phase 3),
+and what the agent's `solve_itinerary` tool will call (Phase 6). Works for any city.
+
+Interest value: a candidate's similarity to the queries that found it, scaled to 0-100 within this
+candidate set, so the best match is 100 and the weakest 0 whatever the embedding model's absolute
+range. Places found by a spatial search alone (no text) get the middle value.
+
+Known gap: OSM rarely has prices, so an unknown price counts as 0 and the budget can only hold the
+hotel and the prices that are known. The checker reports unknown costs as unverified.
+"""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import date, time
+
+from backend.pipeline.parse_hours import effective_spans
+from backend.retrieval.queries import PlaceHit
+from backend.retrieval.repository import PlaceRepository
+from backend.solvers.models import (
+    DEFAULT_MEALS,
+    Candidate,
+    Hotel,
+    Location,
+    MealSlot,
+    TimeWindow,
+    TravelMatrix,
+    TripSpec,
+    minutes_of,
+)
+
+NEUTRAL_VALUE = 50
+MEAL_CATEGORIES = frozenset({"restaurant"})
+
+
+@dataclass(frozen=True)
+class TripRequestParts:
+    """What the solver needs from the request, independent of how it was parsed."""
+
+    dates: tuple[date, ...]
+    day_start: time = time(9, 0)
+    day_end: time = time(22, 0)
+    travelers: int = 1
+    budget_cents: int | None = None
+    must_include: frozenset[str] = frozenset()  # place ids
+    meals: tuple[MealSlot, ...] = DEFAULT_MEALS
+
+    def trip_spec(self) -> TripSpec:
+        return TripSpec(
+            dates=self.dates,
+            day_start=minutes_of(self.day_start),
+            day_end=minutes_of(self.day_end),
+            travelers=self.travelers,
+            budget_cents=self.budget_cents,
+            meals=self.meals,
+        )
+
+
+@dataclass(frozen=True)
+class SolverInput:
+    trip: TripSpec
+    candidates: list[Candidate]
+    hotels: list[Hotel]
+    matrix: TravelMatrix
+    reasons: dict[str, tuple[str, ...]]  # place id -> why it was retrieved, for the explanation
+
+
+EnsureTravelTimes = Callable[[Sequence[str]], object]
+
+
+def build(
+    repo: PlaceRepository,
+    request: TripRequestParts,
+    stops: Sequence[PlaceHit],
+    hotels: Sequence[PlaceHit],
+    ensure_travel_times: EnsureTravelTimes,
+    mode: str = "walk",
+) -> SolverInput:
+    """Solver input for these retrieved stops and hotels.
+
+    `ensure_travel_times(ids)` makes sure every pair among the ids has a stored travel time (the
+    pipeline's OSRM-backed matrix builder in production); it runs once, for stops and hotels
+    together, before the matrix is read."""
+    stops = [h for h in stops if h.category != "hotel"]
+    ids = list(dict.fromkeys([h.id for h in stops] + [h.id for h in hotels]))
+    ensure_travel_times(ids)
+    hours = repo.hours([h.id for h in stops])
+    values = _values(stops)
+
+    candidates = []
+    for hit in stops:
+        place_hours = hours.get(hit.id)
+        windows = (
+            {
+                day: tuple(
+                    TimeWindow.from_clock(s.opens, s.closes, s.crosses_midnight)
+                    for s in effective_spans(place_hours.weekly, place_hours.exceptions, day)
+                )
+                for day in request.dates
+            }
+            if place_hours
+            else {}
+        )
+        candidates.append(
+            Candidate(
+                place_id=hit.id,
+                name=hit.name,
+                location=Location(hit.lat, hit.lon),
+                visit_minutes=hit.visit_min_minutes,
+                value=values[hit.id],
+                price_cents=hit.price_cents or 0,
+                windows=windows,
+                must_include=hit.id in request.must_include,
+                meal=hit.category in MEAL_CATEGORIES,
+            )
+        )
+    return SolverInput(
+        trip=request.trip_spec(),
+        candidates=candidates,
+        hotels=[Hotel(h.id, h.name, Location(h.lat, h.lon), h.price_cents or 0) for h in hotels],
+        matrix=TravelMatrix(repo.travel_seconds(ids, mode)),
+        reasons={h.id: h.reasons for h in [*stops, *hotels]},
+    )
+
+
+def _values(hits: Sequence[PlaceHit]) -> dict[str, int]:
+    scored = [h.similarity for h in hits if h.similarity is not None]
+    lo, hi = (min(scored), max(scored)) if scored else (0.0, 0.0)
+    values = {}
+    for h in hits:
+        if h.similarity is None:
+            values[h.id] = NEUTRAL_VALUE
+        elif hi - lo < 1e-9:
+            values[h.id] = 100
+        else:
+            values[h.id] = round(100 * (h.similarity - lo) / (hi - lo))
+    return values
