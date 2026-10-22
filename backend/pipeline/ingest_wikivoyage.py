@@ -77,8 +77,9 @@ def description_request(place_id: Any, place_name: str, listing: Listing) -> Bat
     )
 
 
-def osm_description(name: str, category: str, tags: Mapping[str, str]) -> str:
-    """A plain description from OSM tags, for places with no Wikivoyage listing."""
+def osm_description(name: str, category: str, tags: Mapping[str, str], city: str) -> str:
+    """A plain description from OSM tags, for places with no Wikivoyage listing. `city` is the
+    city's display name, used unless the place's own address names another."""
     kind = next(
         (tags[k] for k in ("tourism", "amenity", "historic", "leisure") if tags.get(k)), category
     ).replace("_", " ")
@@ -90,7 +91,7 @@ def osm_description(name: str, category: str, tags: Mapping[str, str]) -> str:
         text += " serving " + ", ".join(c.strip().replace("_", " ") for c in cuisine.split(";"))
     if street := tags.get("addr:street"):
         text += f" on {street}"
-    text += " in New Orleans." if not tags.get("addr:city") else f" in {tags['addr:city']}."
+    text += f" in {tags.get('addr:city') or city}."
     if extra := tags.get("description"):
         text += f" {extra.rstrip('.')}."
     return text
@@ -161,7 +162,7 @@ def main(argv: list[str] | None = None) -> None:
                     cur.execute(
                         "UPDATE places SET description = %s, description_source = 'osm',"
                         " description_source_url = NULL WHERE id = %s",
-                        (osm_description(name, category, tags), pid),
+                        (osm_description(name, category, tags, city.name), pid),
                     )
                     outcome["osm"] += 1
     logger.info("descriptions: %s", dict(outcome))
