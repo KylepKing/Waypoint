@@ -30,6 +30,28 @@ VENUE_AMENITY = {
     "events_venue",
 }
 
+# Adult venues are never places: a planner must not drop a strip club into a jazz-and-food trip.
+# Most carry their own tag, but plenty are mapped as an ordinary bar or nightclub, so the name is
+# checked too. Matched case-insensitively against the name with curly apostrophes straightened.
+ADULT_TAGS = {
+    "amenity": {"stripclub", "brothel", "swingerclub", "love_hotel"},
+    "shop": {"erotic", "sex"},
+    "nightclub": {"stripclub"},
+    "bar": {"stripclub"},
+    "stripclub": {"yes"},
+    "tourism": {"love_hotel"},
+}
+ADULT_NAME_WORDS = (
+    "gentlemen's club",
+    "gentleman's club",
+    "gentlemens club",
+    "gentlemans club",
+    "strip club",
+    "stripclub",
+    "topless",
+    "erotic",
+)
+
 # Every POI-ish key counts toward walkability density, minus street furniture, which would make
 # a block of benches look like a lively street.
 POI_KEYS = ("amenity", "shop", "tourism", "leisure", "historic", "craft", "office")
@@ -82,9 +104,11 @@ def place_category(tags: Tags) -> str | None:
 
     Tourism tags win over amenity ones, so a cafe tagged as an attraction is an attraction.
     Historic churches and cemeteries count (St. Louis Cathedral, Lafayette Cemetery No. 1); parks
-    and memorials need a Wikidata link. Unnamed and disused objects are never places.
+    and memorials need a Wikidata link. Unnamed, disused and adult objects are never places.
     """
     if not tags.get("name") or tags.get("disused") == "yes" or tags.get("abandoned") == "yes":
+        return None
+    if is_adult(tags):
         return None
     tourism, amenity = tags.get("tourism"), tags.get("amenity")
     if tourism in HOTEL_TOURISM:
@@ -105,6 +129,14 @@ def place_category(tags: Tags) -> str | None:
     ):
         return "attraction"
     return None
+
+
+def is_adult(tags: Tags) -> bool:
+    """A strip club, brothel, sex shop or the like, by its tags or its name."""
+    if any(tags.get(key) in values for key, values in ADULT_TAGS.items()):
+        return True
+    name = (tags.get("name") or "").lower().replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
+    return any(word in name for word in ADULT_NAME_WORDS)
 
 
 def point_feature_kinds(tags: Tags) -> list[str]:

@@ -47,6 +47,33 @@ def test_place_category(tags: dict[str, str], category: str | None) -> None:
     assert place_category(tags) == category
 
 
+@pytest.mark.parametrize(
+    "tags",
+    [
+        {"name": "Velvet Room", "amenity": "stripclub"},
+        {"name": "The Red Door", "amenity": "brothel"},
+        {"name": "Club Sway", "amenity": "swingerclub"},
+        {"name": "Lakeside Adult Boutique", "shop": "erotic"},
+        {"name": "Moonlight Inn", "tourism": "hotel", "amenity": "love_hotel"},
+        {"name": "Club Lux", "amenity": "nightclub", "nightclub": "stripclub"},
+        {"name": "Midnight", "amenity": "bar", "stripclub": "yes"},
+        # mapped as an ordinary bar or nightclub, given away by the name
+        {"name": "Testville Gentlemen's Club", "amenity": "bar"},
+        {"name": "Diamond Gentlemen\N{RIGHT SINGLE QUOTATION MARK}s Club", "amenity": "nightclub"},
+        {"name": "GENTLEMANS CLUB 21", "amenity": "nightclub"},
+        {"name": "Silver Strip Club", "amenity": "bar"},
+        {"name": "Topless Tuesdays Lounge", "amenity": "pub"},
+    ],
+)
+def test_adult_venues_are_never_places(tags: dict[str, str]) -> None:
+    assert place_category(tags) is None
+
+
+def test_ordinary_clubs_are_still_venues() -> None:
+    assert place_category({"name": "Lakeside Jazz Club", "amenity": "nightclub"}) == "venue"
+    assert place_category({"name": "Gentle Giant Brewpub", "amenity": "pub"}) == "venue"
+
+
 def test_point_features() -> None:
     assert point_feature_kinds({"amenity": "bar"}) == ["poi", "bar"]
     assert point_feature_kinds({"shop": "books"}) == ["poi"]
