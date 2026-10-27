@@ -1,0 +1,169 @@
+"""What a planning job writes: trip status, progress events, the finished plan, and model spend.
+
+Plain psycopg, like the harness the worker runs. Every write is its own transaction block, so on the
+worker's autocommit connection each one is visible (and its NOTIFY delivered) as soon as it returns.
+
+Writes are guarded by `status = 'running'`: once a trip is finished or failed, for instance by the
+job's timeout while its planning thread is still going, anything that thread writes later is a
+no-op rather than overwriting the recorded result.
+"""
+
+import json
+from typing import Any
+
+import psycopg
+
+from backend.harness.orchestrator import TripOutcome
+from backend.llm.gateway import CallRecord
+from backend.solvers.models import clock
+
+# LISTEN/NOTIFY channel for trip progress (spec: "Progress events"). The payload is the trip id; a
+# listener reads that trip's events past the last sequence number it saw, then its status.
+CHANNEL = "trip_events"
+
+
+def start(conn: psycopg.Connection[Any], trip_id: str) -> str | None:
+    """Mark a queued trip as running and return its request, or None if it isn't waiting to run.
+    A trip still `running` is taken again: its last worker died before finishing it."""
+    with conn.transaction():
+        row = conn.execute(
+            "UPDATE trips SET status = 'running', attempts = attempts + 1, started_at = now()"
+            " WHERE id = %s AND status IN ('queued', 'running') RETURNING raw_request",
+            (trip_id,),
+        ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def record_event(
+    conn: psycopg.Connection[Any], trip_id: str, event_type: str, detail: str
+) -> int | None:
+    """Append an event to a running trip and notify listeners. Returns its sequence number."""
+    with conn.transaction():
+        row = conn.execute(
+            "INSERT INTO trip_events (trip_id, seq, event_type, payload)"
+            " SELECT t.id,"
+            "        COALESCE((SELECT max(seq) FROM trip_events WHERE trip_id = t.id), 0) + 1,"
+            "        %s, %s"
+            " FROM trips t WHERE t.id = %s AND t.status = 'running'"
+            " RETURNING seq",
+            (event_type, json.dumps({"detail": detail}), trip_id),
+        ).fetchone()
+        if row is not None:
+            _notify(conn, trip_id)
+    return None if row is None else int(row[0])
+
+
+def fail(conn: psycopg.Connection[Any], trip_id: str, reason: str) -> bool:
+    """Record a running trip as failed, with a `failed` event. False if it wasn't running."""
+    with conn.transaction():
+        if record_event(conn, trip_id, "failed", reason) is None:
+            return False
+        conn.execute(
+            "UPDATE trips SET status = 'failed', failure_reason = %s, finished_at = now()"
+            " WHERE id = %s",
+            (reason, trip_id),
+        )
+    return True
+
+
+def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutcome) -> bool:
+    """Write a finished plan: the trip's result, its constraints, and its days and stops, in one
+    transaction. False if the trip was no longer running, in which case nothing is written."""
+    assert outcome.status != "failed", "a failed outcome is recorded with fail()"
+    result = outcome.result
+    with conn.transaction():
+        updated = conn.execute(
+            "UPDATE trips SET status = 'done', outcome = %(outcome)s, mode = %(mode)s,"
+            " city_id = (SELECT id FROM cities WHERE slug = %(city)s),"
+            " snapshot_date = (SELECT snapshot_date FROM cities WHERE slug = %(city)s),"
+            " question = %(question)s, explanation = %(explanation)s,"
+            " binding_constraint = %(binding)s, prompt_versions = %(prompts)s, finished_at = now()"
+            " WHERE id = %(trip)s AND status = 'running' RETURNING id",
+            {
+                "outcome": outcome.status,
+                "mode": outcome.mode,
+                "city": outcome.city,
+                "question": outcome.question,
+                "explanation": outcome.explanation,
+                "binding": None if result is None else result.binding_constraint,
+                "prompts": json.dumps(outcome.prompt_versions),
+                "trip": trip_id,
+            },
+        ).fetchone()
+        if updated is None:
+            return False
+        if (c := outcome.constraints) is not None:
+            conn.execute(
+                "INSERT INTO trip_constraints (trip_id, start_date, nights, travelers,"
+                " budget_cents, day_start, day_end, interests, lodging_prefs, must_include,"
+                " must_avoid)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    trip_id,
+                    c.start_date,
+                    c.nights,
+                    c.travelers,
+                    c.budget_cents,
+                    c.day_start,
+                    c.day_end,
+                    json.dumps(c.interests),
+                    json.dumps(c.lodging_prefs),
+                    json.dumps(c.must_include),
+                    json.dumps(c.must_avoid),
+                ),
+            )
+        for day in () if result is None else result.days:
+            day_row = conn.execute(
+                "INSERT INTO trip_days (trip_id, day_date, hotel_place_id) VALUES (%s, %s, %s)"
+                " RETURNING id",
+                (trip_id, day.date, day.hotel_id),
+            ).fetchone()
+            assert day_row is not None
+            for sequence, stop in enumerate(day.stops, start=1):
+                conn.execute(
+                    "INSERT INTO trip_stops (day_id, place_id, sequence, arrival, departure,"
+                    " travel_minutes_from_previous, meal) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        day_row[0],
+                        stop.place_id,
+                        sequence,
+                        clock(stop.arrival),
+                        clock(stop.departure),
+                        stop.travel_minutes_from_previous,
+                        stop.meal,
+                    ),
+                )
+        _notify(conn, trip_id)
+    return True
+
+
+def record_call(conn: psycopg.Connection[Any], trip_id: str, call: CallRecord) -> None:
+    with conn.transaction():
+        conn.execute(
+            "INSERT INTO llm_calls (trip_id, purpose, model, prompt_tokens, completion_tokens,"
+            " cached_tokens, cost_usd, seconds) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                trip_id,
+                call.purpose,
+                call.model,
+                call.prompt_tokens,
+                call.completion_tokens,
+                call.cached_tokens,
+                call.cost_usd,
+                call.seconds,
+            ),
+        )
+
+
+def month_spend_usd(conn: psycopg.Connection[Any]) -> float:
+    """Model spend so far this calendar month (UTC, the database's timezone)."""
+    row = conn.execute(
+        "SELECT COALESCE(sum(cost_usd), 0)::float FROM llm_calls"
+        " WHERE created_at >= date_trunc('month', now())"
+    ).fetchone()
+    assert row is not None
+    return float(row[0])
+
+
+def _notify(conn: psycopg.Connection[Any], trip_id: str) -> None:
+    conn.execute("SELECT pg_notify(%s, %s)", (CHANNEL, trip_id))

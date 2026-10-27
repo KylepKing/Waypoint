@@ -20,6 +20,7 @@ from sqlalchemy import (
     Index,
     Integer,
     MetaData,
+    Numeric,
     SmallInteger,
     Text,
     Time,
@@ -269,17 +270,33 @@ class Trip(Base):
     __table_args__ = (
         CheckConstraint(one_of("status", "queued", "running", "done", "failed"), "status"),
         CheckConstraint(one_of("mode", "full", "degraded", "basic"), "mode"),
+        CheckConstraint(
+            one_of("outcome", "planned", "infeasible", "clarify", "unsupported_city"), "outcome"
+        ),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
-    city_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cities.id"))
-    snapshot_date: Mapped[date] = mapped_column(Date)
+    # Nullable, unlike the spec: a trip is queued from raw text, and its city is only known once
+    # the request is parsed in the worker.
+    city_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("cities.id"))
+    snapshot_date: Mapped[date | None] = mapped_column(Date)
     raw_request: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="queued")
     mode: Mapped[str] = mapped_column(Text, server_default="full")
     failure_reason: Mapped[str | None] = mapped_column(Text)
     idempotency_key: Mapped[str | None] = mapped_column(Text, unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Not in the spec: what the finished job produced, for GET /trips/{id}.
+    outcome: Mapped[str | None] = mapped_column(Text)  # set when status is done
+    question: Mapped[str | None] = mapped_column(Text)  # for outcome clarify
+    explanation: Mapped[str | None] = mapped_column(Text)
+    binding_constraint: Mapped[str | None] = mapped_column(Text)  # for outcome infeasible
+    prompt_versions: Mapped[dict[str, str]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TripConstraints(Base):
@@ -296,6 +313,9 @@ class TripConstraints(Base):
     day_end: Mapped[time] = mapped_column(Time, server_default="22:00")
     interests: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     lodging_prefs: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    # Not in the spec: places the traveler named, as written, so a revision can start from them.
+    must_include: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    must_avoid: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
 
 
 class TripDay(Base):
@@ -320,6 +340,7 @@ class TripStop(Base):
     departure: Mapped[time] = mapped_column(Time)
     travel_minutes_from_previous: Mapped[int | None] = mapped_column(Integer)
     verified: Mapped[bool] = mapped_column(server_default="false")
+    meal: Mapped[str | None] = mapped_column(Text)  # not in the spec: the meal slot a stop fills
 
 
 class TripEvent(Base):
@@ -349,3 +370,25 @@ class TripEvent(Base):
     event_type: Mapped[str] = mapped_column(Text)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LlmCall(Base):
+    """Not in the spec: every model call a trip made, from its ledger. Summed per calendar month to
+    enforce LLM_MONTHLY_BUDGET_USD, so a row outlives its trip (the link is set to null)."""
+
+    __tablename__ = "llm_calls"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    trip_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("trips.id", ondelete="SET NULL"), index=True
+    )
+    purpose: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    prompt_tokens: Mapped[int] = mapped_column(Integer)
+    completion_tokens: Mapped[int] = mapped_column(Integer)
+    cached_tokens: Mapped[int] = mapped_column(Integer)
+    cost_usd: Mapped[float] = mapped_column(Numeric(12, 6, asdecimal=False))
+    seconds: Mapped[float] = mapped_column(REAL)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )

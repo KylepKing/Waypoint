@@ -84,7 +84,8 @@ docker compose run --rm osrm-prepare louisiana-latest
 ### Containers (docker-compose.yml)
 `db` (host port **5433**; a native Windows Postgres holds 5432) · `migrate` (one-shot
 `alembic upgrade head`) · `api` (port 8000) · `osrm` (profile `routing`, port 5000, graph from
-`OSRM_GRAPH`) · `worker` and `dev` (profile `tools`) · `osrm-prepare` (one-shot).
+`OSRM_GRAPH`) · `worker` (the Procrastinate job worker, 2 replicas, started by `up`; the same image
+runs the pipeline CLIs via `run`) · `dev` (profile `tools`) · `osrm-prepare` (one-shot).
 
 ---
 
@@ -179,7 +180,6 @@ the shortlist only (through the Phase 8 isolated extractor), with Google Places 
 | **No prices** in OSM | Budget can only constrain the hotel; checker reports costs as unverified | Ties to decision 9 / pricing |
 | Weak search for generic text | "cocktail bar" nDCG 0.44, "things for kids" 0.62; "Rawhide" (a leather bar) shows up for jazz | OSM-only descriptions ("X is a bar on Y St") give embeddings little; better descriptions or category hints would help. Measure with `eval.retrieval_eval`. |
 | Chain branches crowd results | "beignets and coffee" has 6 repeats in its top 10 | Collapse same-name hits in search |
-| Monthly LLM budget not enforced | Only the per-trip ledger cap exists | Needs spend persisted: Phase 7 job tables |
 | Infeasible → "relax lowest-priority constraint" | Not implemented; infeasible plans are returned with `binding_constraint` | Spec degradation ladder, Phase 7 |
 | CI doesn't run the eval suite | Needs a loaded city + LLM key in CI | Decide: rebuild city in CI (~15 min) vs self-hosted runner |
 | Model choice | Haiku 5.5 is listed at 1/10th of Haiku 4.5's price and supports batch | Changing the cheap model is a decision-5 change; matters for Phase 8 volume |
@@ -194,7 +194,7 @@ Done when: `POST /trips` returns in under 200 ms, the event stream shows stages 
 killing the verification provider mid-run produces a `degraded` plan rather than an error.
 
 Suggested split (one PR each):
-- **7a** Procrastinate worker + `trips` persistence: run `harness.orchestrator.plan_request` as a
+- **7a (done in its PR)** Procrastinate worker + `trips` persistence: run `harness.orchestrator.plan_request` as a
   job (`backend/jobs/tasks.py`), write trips/trip_constraints/trip_days/trip_stops, store the ledger
   (new `llm_calls` table → monthly budget), record prompt versions. The `trip_events` table already
   exists (migration 0002). Worker must keep the solver out of the API's import graph (contract).

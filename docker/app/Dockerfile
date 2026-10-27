@@ -1,6 +1,6 @@
 # One image per role, sharing a base. Compose picks the stage and the command.
 #   app     api and migrate: main dependencies only
-#   worker  offline pipeline CLIs (and, from Phase 7, the job worker): adds the pipeline group
+#   worker  the job worker and the offline pipeline CLIs: adds the pipeline group
 #   dev     lint, type-check and test tooling; expects the repo bind-mounted at /app
 FROM python:3.12-slim AS base
 

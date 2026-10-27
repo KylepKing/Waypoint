@@ -1,5 +1,5 @@
-# db + api, plus a one-shot migrate step. osrm runs under the `routing` profile; worker, dev and
-# osrm-prepare are on-demand tools (profile: tools).
+# db + api + the job worker, plus a one-shot migrate step. osrm runs under the `routing` profile;
+# dev and osrm-prepare are on-demand tools (profile: tools).
 name: waypoint
 
 x-app: &app
@@ -53,16 +53,20 @@ services:
       migrate:
         condition: service_completed_successfully
 
-  # Offline pipeline CLIs, run on demand against data/raw/, e.g.
+  # The job worker: plans queued trips (backend/jobs). Two processes, as the spec suggests; one job
+  # each, since OR-Tools holds the GIL. Planning needs walking times, so start osrm too:
+  #   docker compose --profile routing up -d
+  # The same image runs the offline pipeline CLIs on demand against data/raw/, e.g.
   #   docker compose run --rm worker python -m backend.pipeline.ingest_osm new-orleans --snapshot-date 2026-10-13
-  # Phase 7 turns this into the long-running job worker.
   worker:
     build:
       context: .
       dockerfile: docker/app/Dockerfile
       target: worker
     image: waypoint-worker
-    profiles: [tools]
+    command: ["procrastinate", "--app=backend.jobs.app.app", "worker", "--queues=trips", "--concurrency=1"]
+    deploy:
+      replicas: 2
     env_file: .env
     volumes:
       - ./data:/app/data:ro
@@ -70,6 +74,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   # Walking travel times. Needs the graph built once by osrm-prepare (below), so it is behind the
   # `routing` profile:  docker compose --profile routing up -d osrm

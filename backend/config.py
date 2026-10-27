@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(default=3, ge=0)
     llm_timeout_seconds: float = Field(default=60, gt=0)
     llm_monthly_budget_usd: float = Field(default=100, ge=0)
+    llm_trip_budget_usd: float = Field(default=1, gt=0)
 
     # --- embeddings (decision 2) ---
     embedding_provider: Literal["local", "voyage", "openai"] = "local"
@@ -81,6 +82,9 @@ class Settings(BaseSettings):
     # --- harness caps ---
     agent_max_iterations: int = Field(default=12, gt=0)
     agent_wall_clock_seconds: float = Field(default=90, gt=0)
+
+    # --- jobs (Phase 7) ---
+    job_timeout_seconds: float = Field(default=300, gt=0)
 
     # --- affiliates (Phase 9) ---
     stay22_aid: str | None = None
