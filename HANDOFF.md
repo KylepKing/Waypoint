@@ -214,8 +214,13 @@ Suggested split (one PR each):
     the database fails before there is a plan. A solved plan is never swapped for a basic one; a
     spent budget fails the trip. `trips.failure_reason` now also records why a done trip is
     degraded or basic.
-  - **7c-2** Infeasible → relax the lowest-priority constraint and report what was dropped; too
-    few candidates → widen the radius once, then degrade.
+  - **7c-2 (done in its PR)** `backend/harness/relax.py`. Infeasible → relax the lowest-priority
+    binding constraint, one step per re-solve: an unschedulable must-include becomes optional; a
+    budget shortfall first searches hotels without the lodging preferences, then drops paid
+    must-includes, priciest first. The budget, dates and day window are never relaxed. Each step
+    goes to the explanation (`relaxed_to_fit`, explain@v3); the mode stays full. Too few places
+    (fewer than trip days, or no hotel) → one broad search, then degraded (or basic with no hotel
+    at all). `search_places` doubles a nearby radius once when it finds too little.
   - **7c-3** Circuit breakers for the other dependencies (OSRM, later verification); per-stage
     timeouts; fallback-rate-by-stage metric.
 - Then wire the `waypoint` eval arm (`eval/arms.py` PendingArm) to the harness.
