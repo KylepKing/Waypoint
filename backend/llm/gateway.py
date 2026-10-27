@@ -5,8 +5,10 @@ description pass. `run_chat_requests` uses OpenRouter's Batch API (half price) w
 batch endpoint, and otherwise sends the requests directly at full price. Not every model does:
 anthropic/claude-haiku-4.5 has none, despite a `:batch` entry in OpenRouter's model catalogue.
 
-Phase 6 adds the interactive path: async chat with a circuit breaker, prompt caching and the
-monthly budget.
+Phase 6 adds the interactive path, `Gateway.chat`: one call with tools or structured output,
+retries with backoff, a circuit breaker, prompt caching on the stable system prompt, and a per-trip
+`Ledger` that records every call and its cost and refuses calls past its cap. (The monthly budget
+needs spend stored across runs; it arrives with the job tables in Phase 7.)
 """
 
 import json
@@ -14,8 +16,8 @@ import logging
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 import httpx
 
@@ -208,3 +210,234 @@ def _result(raw: dict[str, Any]) -> BatchResult:
     cost = float(usage.get("cost") or 0.0)
     tokens = int(usage.get("total_tokens") or 0)
     return BatchResult(raw["custom_id"], content, None, cost, tokens)
+
+
+# --- interactive chat (Phase 6) ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: str  # JSON text, exactly as the model wrote it
+
+
+@dataclass(frozen=True)
+class ChatResult:
+    content: str | None
+    tool_calls: tuple[ToolCall, ...]
+    finish_reason: str | None
+    model: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cached_tokens: int = 0  # prompt tokens served from the provider's cache
+    cost_usd: float = 0.0
+
+
+@dataclass(frozen=True)
+class CallRecord:
+    purpose: str  # e.g. "parse", "agent", "explain"
+    model: str
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int
+    cost_usd: float
+    seconds: float
+
+
+class LLMUnavailable(RuntimeError):
+    """The provider failed every retry, or the circuit breaker is open."""
+
+
+class CircuitOpen(LLMUnavailable):
+    pass
+
+
+class BudgetExceeded(RuntimeError):
+    """The trip's LLM spend reached its cap; no further calls are made."""
+
+
+@dataclass
+class Ledger:
+    """Every LLM call one trip makes, and its spending cap (checked before each call)."""
+
+    cap_usd: float | None = None
+    calls: list[CallRecord] = field(default_factory=list)
+
+    @property
+    def cost_usd(self) -> float:
+        return sum(c.cost_usd for c in self.calls)
+
+    @property
+    def tokens(self) -> int:
+        return sum(c.prompt_tokens + c.completion_tokens for c in self.calls)
+
+    def check(self) -> None:
+        if self.cap_usd is not None and self.cost_usd >= self.cap_usd:
+            raise BudgetExceeded(f"spent ${self.cost_usd:.4f} of the ${self.cap_usd:.2f} cap")
+
+
+class CircuitBreaker:
+    """Opens after `threshold` consecutive failures and fails fast for `reset_seconds`, so a dead
+    provider is skipped at once instead of timing out on every request (spec: degradation)."""
+
+    def __init__(
+        self, threshold: int, reset_seconds: float, clock: Callable[[], float] = time.monotonic
+    ):
+        self.threshold, self.reset_seconds, self._clock = threshold, reset_seconds, clock
+        self.failures = 0
+        self.opened_at: float | None = None
+
+    def before_call(self) -> None:
+        if self.opened_at is None:
+            return
+        if self._clock() - self.opened_at < self.reset_seconds:
+            raise CircuitOpen(f"LLM provider failing; retrying after {self.reset_seconds:.0f}s")
+        self.opened_at = None  # half-open: let one call through
+
+    def succeeded(self) -> None:
+        self.failures, self.opened_at = 0, None
+
+    def failed(self) -> None:
+        self.failures += 1
+        if self.failures >= self.threshold:
+            self.opened_at = self._clock()
+
+
+class ChatClient(Protocol):
+    def chat(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        purpose: str,
+        ledger: Ledger,
+        tools: list[dict[str, Any]] | None = None,
+        response_format: dict[str, Any] | None = None,
+        max_tokens: int = 2000,
+        reasoning_effort: str | None = None,
+    ) -> ChatResult: ...
+
+
+class Gateway:
+    """The interactive chat client. One instance can be shared; its breaker is per instance."""
+
+    def __init__(
+        self,
+        client: httpx.Client | None = None,
+        breaker: CircuitBreaker | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        settings = get_settings()
+        self._client = client or httpx.Client(
+            base_url=settings.llm_base_url,
+            headers=_headers(),
+            timeout=settings.llm_timeout_seconds,
+        )
+        self.breaker = breaker or CircuitBreaker(
+            settings.circuit_breaker_threshold, settings.circuit_breaker_reset_seconds
+        )
+        self._sleep = sleep
+
+    def chat(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        purpose: str,
+        ledger: Ledger,
+        tools: list[dict[str, Any]] | None = None,
+        response_format: dict[str, Any] | None = None,
+        max_tokens: int = 2000,
+        reasoning_effort: str | None = None,
+    ) -> ChatResult:
+        ledger.check()
+        self.breaker.before_call()
+        settings = get_settings()
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": _cache_system_prompt(messages),
+            "max_tokens": max_tokens,
+            "usage": {"include": True},
+        }
+        if tools:
+            body["tools"] = tools
+        if response_format:
+            body["response_format"] = response_format
+        if reasoning_effort:
+            body["reasoning"] = {"effort": reasoning_effort}
+        if settings.openrouter_provider_only:
+            body["provider"] = {"only": [settings.openrouter_provider_only]}
+
+        started = time.monotonic()
+        detail = ""
+        for attempt in range(settings.llm_max_retries + 1):
+            try:
+                response = self._client.post("/chat/completions", content=json.dumps(body))
+            except httpx.TransportError as exc:
+                detail = f"{type(exc).__name__}: {exc}"
+            else:
+                if response.status_code == 402:
+                    raise OutOfCredits(f"HTTP 402 from OpenRouter: {response.text[:500]}")
+                if response.status_code < 400:
+                    self.breaker.succeeded()
+                    result = _chat_result(model, response.json())
+                    ledger.calls.append(
+                        CallRecord(
+                            purpose,
+                            model,
+                            result.prompt_tokens,
+                            result.completion_tokens,
+                            result.cached_tokens,
+                            result.cost_usd,
+                            time.monotonic() - started,
+                        )
+                    )
+                    return result
+                detail = f"HTTP {response.status_code}: {response.text[:300]}"
+                if response.status_code != 429 and response.status_code < 500:
+                    break  # a malformed request fails the same way every time
+            if attempt < settings.llm_max_retries:
+                self._sleep(2**attempt)
+        self.breaker.failed()
+        raise LLMUnavailable(f"{purpose} call failed: {detail}")
+
+
+def _cache_system_prompt(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mark the system prompt as a cache breakpoint. It never changes between requests (and with
+    tools it ends the stable prefix), so repeat calls read it from the provider cache."""
+    out = []
+    for i, message in enumerate(messages):
+        if i == 0 and message.get("role") == "system" and isinstance(message.get("content"), str):
+            message = {
+                "role": "system",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": message["content"],
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ],
+            }
+        out.append(message)
+    return out
+
+
+def _chat_result(model: str, body: dict[str, Any]) -> ChatResult:
+    choice = (body.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    usage = body.get("usage") or {}
+    calls = tuple(
+        ToolCall(c.get("id", ""), c["function"]["name"], c["function"].get("arguments") or "{}")
+        for c in message.get("tool_calls") or []
+    )
+    return ChatResult(
+        content=message.get("content"),
+        tool_calls=calls,
+        finish_reason=choice.get("finish_reason"),
+        model=body.get("model", model),
+        prompt_tokens=int(usage.get("prompt_tokens") or 0),
+        completion_tokens=int(usage.get("completion_tokens") or 0),
+        cached_tokens=int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0),
+        cost_usd=float(usage.get("cost") or 0.0),
+    )
