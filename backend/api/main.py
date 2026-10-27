@@ -9,9 +9,11 @@ from fastapi import Depends, FastAPI, Response, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api import trips
 from backend.api.schemas import HealthResponse
 from backend.config import get_settings
 from backend.db.session import get_engine, get_session, schema_revision
+from backend.jobs.app import defer_app as jobs
 
 logger = logging.getLogger(__name__)
 
@@ -21,11 +23,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Load settings before serving anything, so a bad .env stops the process at boot.
     settings = get_settings()
     logging.basicConfig(level=settings.log_level)
-    yield
+    async with jobs.open_async():  # the job queue's connection pool, for deferring trips
+        yield
     await get_engine().dispose()
 
 
 app = FastAPI(title="Waypoint", lifespan=lifespan)
+app.include_router(trips.router)
 
 
 @app.get("/health", response_model=HealthResponse)

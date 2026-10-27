@@ -14,12 +14,9 @@ from typing import Any
 import psycopg
 
 from backend.harness.orchestrator import TripOutcome
+from backend.jobs.app import EVENTS_CHANNEL
 from backend.llm.gateway import CallRecord
 from backend.solvers.models import clock
-
-# LISTEN/NOTIFY channel for trip progress (spec: "Progress events"). The payload is the trip id; a
-# listener reads that trip's events past the last sequence number it saw, then its status.
-CHANNEL = "trip_events"
 
 
 def start(conn: psycopg.Connection[Any], trip_id: str) -> str | None:
@@ -166,4 +163,4 @@ def month_spend_usd(conn: psycopg.Connection[Any]) -> float:
 
 
 def _notify(conn: psycopg.Connection[Any], trip_id: str) -> None:
-    conn.execute("SELECT pg_notify(%s, %s)", (CHANNEL, trip_id))
+    conn.execute("SELECT pg_notify(%s, %s)", (EVENTS_CHANNEL, trip_id))
