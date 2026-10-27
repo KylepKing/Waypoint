@@ -25,8 +25,8 @@ a plain-English request → planned, explained itinerary for $0.12 (6 model call
 **Tests:** 325 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs all of
 it on every PR and push to main.
 
-**Spend on the OpenRouter key so far: ~$0.29 of the $25 limit** (Wikivoyage descriptions $0.12,
-probes, one Phase 6 run $0.12).
+**Spend on the OpenRouter key so far: ~$0.40 of the $25 limit** (Wikivoyage descriptions $0.12,
+probes, one Phase 6 run $0.12, one Phase 7b API run $0.11).
 
 ---
 
@@ -64,6 +64,12 @@ A pre-commit hook runs ruff, mypy and import-linter in the dev container on ever
 ```bash
 # Plan a trip end to end (costs ~$0.10-0.15; capped at --max-cost-usd, default $1)
 docker compose run --rm dev python -m backend.harness.run "Two nights in New Orleans from Nov 12 for two, live jazz, about $900"
+
+# The same through the API and the worker (same cost; capped at LLM_TRIP_BUDGET_USD):
+docker compose --profile routing up -d --wait
+curl -s -X POST localhost:8000/trips -H "Content-Type: application/json" -d '{"request": "..."}'
+curl -sN localhost:8000/trips/<trip_id>/events     # live stages, then `end`
+curl -s localhost:8000/trips/<trip_id>             # the saved plan
 
 # Search-quality score against the labeled set (free, local model)
 docker compose run --rm dev python -m eval.retrieval_eval
@@ -198,8 +204,10 @@ Suggested split (one PR each):
   job (`backend/jobs/tasks.py`), write trips/trip_constraints/trip_days/trip_stops, store the ledger
   (new `llm_calls` table → monthly budget), record prompt versions. The `trip_events` table already
   exists (migration 0002). Worker must keep the solver out of the API's import graph (contract).
-- **7b** API: `POST /trips` (idempotency key), `GET /trips/{id}`, SSE `GET /trips/{id}/events`
-  with `Last-Event-ID` replay from `trip_events` then LISTEN/NOTIFY.
+- **7b (done in its PR)** API: `POST /trips` (idempotency key), `GET /trips/{id}`, SSE
+  `GET /trips/{id}/events` with `Last-Event-ID` replay from `trip_events` then LISTEN/NOTIFY. The
+  API defers through `defer_app` (no task imports): Procrastinate imports an app's `import_paths`
+  on every `configure_task`, which would load the harness and solvers into the API.
 - **7c** Degradation ladder: infeasible → relax the lowest-priority constraint; basic mode (single
   LLM call, labeled honestly, spec text verbatim); circuit-breaker integration; fallback-rate metric.
 - Then wire the `waypoint` eval arm (`eval/arms.py` PendingArm) to the harness.

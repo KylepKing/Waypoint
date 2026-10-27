@@ -1,10 +1,14 @@
-"""The Procrastinate app: the job queue, in Postgres (spec: "Job pipeline and API").
+"""The Procrastinate apps: the job queue, in Postgres (spec: "Job pipeline and API").
 
-The API defers jobs through this app by task name and never imports the tasks themselves, which
-would pull the harness and the solvers into its process (import-linter contracts). The worker loads
-the tasks from `import_paths`:
+Two apps on the same queue, because Procrastinate imports an app's `import_paths` whenever a job
+is deferred through it (`configure_task`), not only in the worker:
 
-    procrastinate --app=backend.jobs.app.app worker --queues=trips
+- `app`, the worker's, loads the tasks (backend.jobs.tasks, and with them the harness and solvers):
+
+      procrastinate --app=backend.jobs.app.app worker --queues=trips
+
+- `defer_app`, the API's, has no tasks and defers by name, so the API process never imports the
+  harness or the solvers (import-linter checks the code; tests/test_imports.py checks the runtime).
 """
 
 from typing import Any
@@ -16,6 +20,9 @@ from backend.db.session import sync_database_url
 
 PLAN_TRIP = "plan_trip"
 TRIPS_QUEUE = "trips"
+# LISTEN/NOTIFY channel for trip progress (spec: "Progress events"). The payload is the trip id; a
+# listener reads that trip's events past the last sequence number it saw, then its status.
+EVENTS_CHANNEL = "trip_events"
 
 
 def _pool(**kwargs: Any) -> psycopg_pool.AsyncConnectionPool:
@@ -24,3 +31,4 @@ def _pool(**kwargs: Any) -> psycopg_pool.AsyncConnectionPool:
 
 
 app = App(connector=PsycopgConnector(pool_factory=_pool), import_paths=["backend.jobs.tasks"])
+defer_app = App(connector=PsycopgConnector(pool_factory=_pool))

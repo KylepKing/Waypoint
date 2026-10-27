@@ -24,6 +24,10 @@ FAST = ChainOptions(routing=SolveOptions(time_limit_seconds=2, search="greedy"),
 
 @pytest.fixture
 def city(conn: psycopg.Connection[Any]) -> dict[str, str]:
+    return make_lakeside(conn)
+
+
+def make_lakeside(conn: psycopg.Connection[Any]) -> dict[str, str]:
     """Places in "Lakeside": a jazz club, a museum closed on Thursday by a dated exception, a
     restaurant, and two hotels. Returns name -> id."""
     with conn.cursor() as cur:

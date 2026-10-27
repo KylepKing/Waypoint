@@ -1,0 +1,227 @@
+"""Trip endpoints (spec: "Job pipeline and API"). Planning runs in the worker; these only queue it
+and read back what it wrote.
+
+    POST /trips               queue a trip, idempotently, and return at once
+    GET  /trips/{id}          the trip's full current state
+    GET  /trips/{id}/events   its progress as server-sent events, resumable with Last-Event-ID
+"""
+
+import hashlib
+import logging
+import uuid
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.api import events
+from backend.api.schemas import (
+    CityRef,
+    PlaceRef,
+    TripAccepted,
+    TripConstraintsView,
+    TripCreate,
+    TripDayView,
+    TripStopView,
+    TripView,
+)
+from backend.db.session import get_session
+from backend.jobs.app import PLAN_TRIP, TRIPS_QUEUE
+from backend.jobs.app import defer_app as jobs
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+Session = Annotated[AsyncSession, Depends(get_session)]
+
+
+def request_key(request: str, today: str) -> str:
+    """The idempotency key for a request sent without one: the same words on the same day are the
+    same trip, so a double submit plans once. The spec's key also hashes the data snapshot date,
+    which isn't known until the worker has parsed out the city; the day stands in for it, and also
+    keeps relative dates ("this weekend") from returning a trip planned for another week."""
+    normalized = " ".join(request.lower().split())
+    return "request:" + hashlib.sha256(f"{today}|{normalized}".encode()).hexdigest()
+
+
+@router.post("/trips", status_code=status.HTTP_202_ACCEPTED)
+async def create_trip(
+    body: TripCreate,
+    response: Response,
+    session: Session,
+    idempotency_key: Annotated[str | None, Header(min_length=1, max_length=200)] = None,
+) -> TripAccepted:
+    """Queue a trip and return its id. A repeat of an earlier submit (same Idempotency-Key, or the
+    same request on the same day without one) returns the existing trip with 200 instead of 202."""
+    key = (
+        f"client:{idempotency_key}"
+        if idempotency_key
+        else request_key(body.request, datetime.now(UTC).date().isoformat())
+    )
+    created = (
+        await session.execute(
+            text(
+                "INSERT INTO trips (raw_request, idempotency_key) VALUES (:request, :key)"
+                " ON CONFLICT (idempotency_key) DO NOTHING RETURNING id, status"
+            ),
+            {"request": body.request, "key": key},
+        )
+    ).first()
+    if created is None:
+        existing = (
+            await session.execute(
+                text("SELECT id, status, raw_request FROM trips WHERE idempotency_key = :key"),
+                {"key": key},
+            )
+        ).one()
+        # A client's key must keep meaning one request. A derived key already matched the
+        # request, up to case and spacing.
+        if idempotency_key and existing.raw_request != body.request:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "this Idempotency-Key was used for a different request"
+            )
+        response.status_code = status.HTTP_200_OK
+        return TripAccepted(trip_id=existing.id, status=existing.status)
+
+    # Committed before deferring, or the worker could pick the job up before the row exists.
+    await session.commit()
+    try:
+        await jobs.configure_task(PLAN_TRIP, queue=TRIPS_QUEUE).defer_async(trip_id=str(created.id))
+    except Exception:
+        logger.exception("could not queue trip %s", created.id)
+        # Undo the trip, so a retry with the same key queues it afresh instead of finding it.
+        await session.execute(text("DELETE FROM trips WHERE id = :id"), {"id": created.id})
+        await session.commit()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the job queue is unavailable"
+        ) from None
+    return TripAccepted(trip_id=created.id, status=created.status)
+
+
+@router.get("/trips/{trip_id}")
+async def get_trip(trip_id: uuid.UUID, session: Session) -> TripView:
+    trip = (
+        await session.execute(
+            text(
+                "SELECT t.*, c.slug AS city_slug, c.name AS city_name,"
+                " c.snapshot_date AS city_snapshot_date,"
+                " (SELECT COALESCE(max(seq), 0) FROM trip_events WHERE trip_id = t.id) AS last_seq"
+                " FROM trips t LEFT JOIN cities c ON c.id = t.city_id WHERE t.id = :id"
+            ),
+            {"id": trip_id},
+        )
+    ).first()
+    if trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such trip")
+    constraints = (
+        await session.execute(
+            text("SELECT * FROM trip_constraints WHERE trip_id = :id"), {"id": trip_id}
+        )
+    ).first()
+    return TripView(
+        id=trip.id,
+        status=trip.status,
+        request=trip.raw_request,
+        created_at=trip.created_at,
+        started_at=trip.started_at,
+        finished_at=trip.finished_at,
+        outcome=trip.outcome,
+        mode=trip.mode,
+        failure_reason=trip.failure_reason,
+        question=trip.question,
+        explanation=trip.explanation,
+        binding_constraint=trip.binding_constraint,
+        city=None
+        if trip.city_slug is None
+        else CityRef(
+            slug=trip.city_slug, name=trip.city_name, snapshot_date=trip.city_snapshot_date
+        ),
+        constraints=None
+        if constraints is None
+        else TripConstraintsView.model_validate(constraints, from_attributes=True),
+        days=await _days(session, trip_id),
+        last_event_seq=trip.last_seq,
+    )
+
+
+@router.get("/trips/{trip_id}/events")
+async def trip_events(
+    trip_id: uuid.UUID,
+    session: Session,
+    last_event_id: Annotated[str | None, Header()] = None,
+    after: Annotated[
+        int | None, Query(ge=0, description="like Last-Event-ID, for a fresh page")
+    ] = None,
+) -> StreamingResponse:
+    """Server-sent events for the trip's stages, from after `Last-Event-ID` (a browser's
+    EventSource sends it on reconnect) or `after`, else from the start. Ends with an `end` event
+    once the trip is done or failed."""
+    exists = await session.scalar(text("SELECT 1 FROM trips WHERE id = :id"), {"id": trip_id})
+    if exists is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such trip")
+    start = after or 0
+    if last_event_id is not None:
+        if not last_event_id.isdigit():
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Last-Event-ID must be a number")
+        start = int(last_event_id)
+    return StreamingResponse(
+        events.stream(trip_id, start),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _days(session: AsyncSession, trip_id: uuid.UUID) -> list[TripDayView]:
+    rows = (
+        await session.execute(
+            text(
+                "SELECT d.id AS day_id, d.day_date,"
+                " h.id AS h_id, h.name AS h_name, h.category AS h_category,"
+                " ST_Y(h.location::geometry) AS h_lat, ST_X(h.location::geometry) AS h_lon,"
+                " s.sequence, s.arrival, s.departure, s.travel_minutes_from_previous, s.meal,"
+                " s.verified, p.id AS p_id, p.name AS p_name, p.category AS p_category,"
+                " ST_Y(p.location::geometry) AS p_lat, ST_X(p.location::geometry) AS p_lon"
+                " FROM trip_days d"
+                " LEFT JOIN places h ON h.id = d.hotel_place_id"
+                " LEFT JOIN trip_stops s ON s.day_id = d.id"
+                " LEFT JOIN places p ON p.id = s.place_id"
+                " WHERE d.trip_id = :id ORDER BY d.day_date, s.sequence"
+            ),
+            {"id": trip_id},
+        )
+    ).all()
+    days: dict[uuid.UUID, TripDayView] = {}
+    for r in rows:
+        day = days.get(r.day_id)
+        if day is None:
+            day = days[r.day_id] = TripDayView(date=r.day_date, hotel=_place(r, "h"), stops=[])
+        if r.sequence is not None:
+            place = _place(r, "p")
+            assert place is not None  # trip_stops.place_id is NOT NULL
+            day.stops.append(
+                TripStopView(
+                    sequence=r.sequence,
+                    place=place,
+                    arrival=r.arrival,
+                    departure=r.departure,
+                    travel_minutes_from_previous=r.travel_minutes_from_previous,
+                    meal=r.meal,
+                    verified=r.verified,
+                )
+            )
+    return list(days.values())
+
+
+def _place(row: Any, prefix: str) -> PlaceRef | None:
+    m = row._mapping
+    if m[f"{prefix}_id"] is None:
+        return None
+    return PlaceRef(
+        id=m[f"{prefix}_id"],
+        name=m[f"{prefix}_name"],
+        category=m[f"{prefix}_category"],
+        lat=m[f"{prefix}_lat"],
+        lon=m[f"{prefix}_lon"],
+    )

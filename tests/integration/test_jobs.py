@@ -12,7 +12,7 @@ import psycopg
 import pytest
 
 from backend.jobs import store
-from backend.jobs.app import PLAN_TRIP, app
+from backend.jobs.app import EVENTS_CHANNEL, PLAN_TRIP, app
 from backend.jobs.tasks import Planner, run_trip
 from backend.llm.gateway import LLMUnavailable
 from tests.harness.fake_llm import FakeLLM, as_json, text, tools
@@ -221,7 +221,7 @@ def test_events_notify_listeners(database_url: str) -> None:
     ):
         trip_id = queue(writer)
         try:
-            listener.execute(f"LISTEN {store.CHANNEL}")
+            listener.execute(f"LISTEN {EVENTS_CHANNEL}")
             assert store.start(writer, trip_id) == REQUEST
             assert store.record_event(writer, trip_id, "parsed", "{}") == 1
             assert store.record_event(writer, trip_id, "retrieved", "3 tool calls") == 2
