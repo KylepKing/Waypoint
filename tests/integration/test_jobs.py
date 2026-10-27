@@ -11,6 +11,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from backend.harness.orchestrator import BASIC_NOTICE
 from backend.jobs import store
 from backend.jobs.app import EVENTS_CHANNEL, PLAN_TRIP, app
 from backend.jobs.tasks import Planner, run_trip
@@ -132,17 +133,40 @@ async def test_clarifying_question_is_a_finished_trip(
     assert events(conn, trip_id) == [(1, "parsed")]
 
 
-async def test_model_down_from_the_start_fails_the_trip(
+def down(messages: Any) -> Any:
+    raise LLMUnavailable("provider down")
+
+
+async def test_model_down_from_the_start_gives_a_basic_itinerary(
     conn: psycopg.Connection[Any], city: dict[str, str]
 ) -> None:
-    def down(messages: Any) -> Any:
-        raise LLMUnavailable("provider down")
-
     trip_id = queue(conn)
-    await run_trip(trip_id, planner(conn, FakeLLM([down])))
+    await run_trip(trip_id, planner(conn, FakeLLM([down, text("Day 1: the harbour.")])))
     saved = trip(conn, trip_id)
-    assert saved["status"] == "failed" and "provider down" in saved["failure_reason"]
-    assert [kind for _, kind in events(conn, trip_id)] == ["parsed", "failed"]
+    assert (saved["status"], saved["outcome"], saved["mode"]) == ("done", "planned", "basic")
+    assert saved["failure_reason"] == "parse failed: provider down"
+    assert saved["explanation"] == f"{BASIC_NOTICE}\n\nDay 1: the harbour."
+    assert not saved["has_city"]
+    days = conn.execute("SELECT count(*) FROM trip_days WHERE trip_id = %s", (trip_id,)).fetchone()
+    assert days == (0,)
+    assert [kind for _, kind in events(conn, trip_id)] == ["parsed", "degraded", "rendered"]
+    assert spend(conn, trip_id)[0] == 1  # the basic call; the failed parse cost nothing
+
+
+async def test_model_down_for_good_fails_the_trip(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    trip_id = queue(conn)
+    await run_trip(trip_id, planner(conn, FakeLLM([down, down])))
+    saved = trip(conn, trip_id)
+    assert saved["status"] == "failed"
+    assert saved["failure_reason"] == "basic itinerary failed too: provider down"
+    assert [kind for _, kind in events(conn, trip_id)] == [
+        "parsed",
+        "degraded",
+        "degraded",
+        "failed",
+    ]
 
 
 async def test_unexpected_error_fails_the_trip_and_keeps_its_spend(
@@ -184,6 +208,7 @@ async def test_what_is_left_of_the_month_caps_the_trip(
     await run_trip(trip_id, planner(conn, FakeLLM(list(PLANNED)), monthly_budget_usd=month_budget))
     saved = trip(conn, trip_id)
     assert (saved["status"], saved["outcome"], saved["mode"]) == ("done", "planned", "degraded")
+    assert saved["failure_reason"].startswith("agent loop failed: spent $0.0300")
     assert spend(conn, trip_id) == pytest.approx((3, 0.03))
 
 
@@ -195,7 +220,7 @@ async def test_timeout_fails_the_trip_and_ignores_what_the_thread_writes_later(
         raise LLMUnavailable("gave up")  # then the harness records a failure of its own
 
     trip_id = queue(conn)
-    await run_trip(trip_id, planner(conn, FakeLLM([slow]), timeout_seconds=0.1))
+    await run_trip(trip_id, planner(conn, FakeLLM([slow, down]), timeout_seconds=0.1))
     assert trip(conn, trip_id)["failure_reason"] == "planning took longer than 0.1s"
     await asyncio.sleep(1.0)  # let the planning thread finish
     saved = trip(conn, trip_id)

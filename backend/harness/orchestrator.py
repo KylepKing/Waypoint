@@ -10,6 +10,14 @@ Each stage records an event; the harness, not the stages, decides what happens w
   food and lodging) is solved instead, and the trip is marked degraded
 - the explanation call fails: a plain template explanation, so the plan still goes out
 
+Basic mode (spec: degradation and fallback) is the last rung: one model call that writes a plain
+itinerary from the raw request, with no retrieval, solving or verification, under a notice that
+says so. It replaces the pipeline when
+- the parse call exhausts the gateway's retries (and if the basic call fails too, the trip fails)
+- the database fails while resolving, retrieving or solving
+A solved plan is never swapped for a basic one: once there is a plan, later failures only degrade
+it. A spent budget fails the trip rather than spending more.
+
 Synchronous; backend/jobs runs it as a background job, streaming events through `on_event`.
 """
 
@@ -18,6 +26,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Literal
+
+import psycopg
 
 from backend.config import get_settings
 from backend.harness import prompts
@@ -32,7 +42,13 @@ from backend.solvers.itinerary import SolveOptions
 from backend.solvers.models import SolveResult
 
 Status = Literal["planned", "infeasible", "clarify", "unsupported_city", "failed"]
-Mode = Literal["full", "degraded"]
+Mode = Literal["full", "degraded", "basic"]
+
+# The spec's wording, verbatim. Code puts it above every basic itinerary; the model never writes it.
+BASIC_NOTICE = (
+    "The full planning pipeline didn't finish, so this is a basic AI-generated itinerary. Opening"
+    " hours, travel times, and prices haven't been verified, so please double-check before you go."
+)
 
 # The agent's solve runs inside the wall-clock cap, so it gets a tighter budget than offline use.
 AGENT_CHAIN = chain.ChainOptions(
@@ -48,6 +64,7 @@ class TripOutcome:
     request: str
     status: Status = "failed"
     mode: Mode = "full"
+    failure_reason: str | None = None  # why the trip is degraded or basic: the first failure
     constraints: TripConstraints | None = None
     city: str | None = None  # the loaded city's slug, once resolved
     question: str | None = None
@@ -67,6 +84,12 @@ class TripOutcome:
         if self.on_event is not None:
             self.on_event(stage, detail)
 
+    def degrade(self, reason: str) -> None:
+        self.event("degraded", reason)
+        if self.mode == "full":
+            self.mode = "degraded"
+        self.failure_reason = self.failure_reason or reason
+
 
 def plan_request(
     request: str,
@@ -80,7 +103,9 @@ def plan_request(
     on_event: Callable[[str, str], object] | None = None,
 ) -> TripOutcome:
     outcome = TripOutcome(request, ledger=Ledger(cap_usd=max_cost_usd), on_event=on_event)
-    outcome.prompt_versions = {n: prompts.load(n).id for n in ("parse", "agent", "explain")}
+    outcome.prompt_versions = {
+        n: prompts.load(n).id for n in ("parse", "agent", "explain", "basic")
+    }
 
     # 1. parse
     try:
@@ -91,50 +116,107 @@ def plan_request(
         outcome.status, outcome.question = "clarify", asked.question
         outcome.event("parsed", f"needs clarification: {asked.question}")
         return outcome
-    except (LLMUnavailable, BudgetExceeded) as exc:
+    except BudgetExceeded as exc:
         outcome.event("parsed", f"failed: {exc}")
         return outcome
+    except (LLMUnavailable, psycopg.Error) as exc:
+        outcome.event("parsed", f"failed: {exc}")
+        return _basic(llm, outcome, f"parse failed: {exc}", today)
     outcome.constraints = constraints
     outcome.event("parsed", constraints.model_dump_json())
 
-    # 2. resolve the city and the places named in the request
-    city = repo.city_slug(constraints.city)
-    if city is None:
-        outcome.status = "unsupported_city"
-        outcome.event("parsed", f"no data for {constraints.city!r}")
-        return outcome
-    outcome.city = city
-    state = TripState(city, constraints, repo, ensure_travel_times, chain_options)
-    missing = _resolve_named_places(state, constraints)
-    if missing:
-        outcome.event("retrieved", f"couldn't find named places: {', '.join(missing)}")
-
-    # 3. retrieve and solve: the agent loop, else a deterministic fallback
+    # 2 and 3. resolve, retrieve and solve; a database failure here leaves nothing to plan with
     try:
-        outcome.loop = run_loop(llm, outcome.ledger, state, _agent_messages(request, constraints))
-        outcome.event(
-            "retrieved",
-            f"agent loop: {outcome.loop.stop_reason}, {len(outcome.loop.tool_calls)} tool calls",
-        )
-    except (LLMUnavailable, BudgetExceeded) as exc:
-        outcome.event("degraded", f"agent loop failed: {exc}")
-    if state.result is None:
-        outcome.mode = "degraded"
-        outcome.event("degraded", "solving a deterministic retrieval instead")
-        _fallback_retrieval(state, constraints)
-        solve_itinerary(state, {})
+        state = _resolve(outcome, repo, ensure_travel_times, chain_options)
+        if state is None:
+            return outcome
+        missing = _resolve_named_places(state, constraints)
+        if missing:
+            outcome.event("retrieved", f"couldn't find named places: {', '.join(missing)}")
+        _retrieve_and_solve(llm, outcome, state, request)
+    except psycopg.Error as exc:
+        return _basic(llm, outcome, f"database failed: {exc}", today)
     assert state.result is not None and state.solver_input is not None
     outcome.result = state.result
     outcome.names = state.names()
     outcome.reasons = state.solver_input.reasons
     if state.result.solver == "greedy":
-        outcome.mode = "degraded"
+        outcome.degrade("the routing solver gave up; the greedy scheduler planned the days")
     outcome.status = "planned" if state.result.status in ("optimal", "feasible") else "infeasible"
     outcome.event("solved", f"{state.result.status} via {state.result.solver}")
 
     # 4. explain
     outcome.explanation = _explain(llm, outcome, missing)
     outcome.event("rendered", f"{len(outcome.explanation)} characters")
+    return outcome
+
+
+def _resolve(
+    outcome: TripOutcome,
+    repo: PlaceRepository,
+    ensure_travel_times: Callable[[Sequence[str]], object],
+    chain_options: chain.ChainOptions,
+) -> TripState | None:
+    """The trip's state in its loaded city, or None (status unsupported_city) without one."""
+    assert outcome.constraints is not None
+    city = repo.city_slug(outcome.constraints.city)
+    if city is None:
+        outcome.status = "unsupported_city"
+        outcome.event("parsed", f"no data for {outcome.constraints.city!r}")
+        return None
+    outcome.city = city
+    return TripState(city, outcome.constraints, repo, ensure_travel_times, chain_options)
+
+
+def _retrieve_and_solve(
+    llm: ChatClient, outcome: TripOutcome, state: TripState, request: str
+) -> None:
+    """The agent loop, else a deterministic retrieval solved directly. Leaves state.result set."""
+    try:
+        outcome.loop = run_loop(
+            llm, outcome.ledger, state, _agent_messages(request, state.constraints)
+        )
+        outcome.event(
+            "retrieved",
+            f"agent loop: {outcome.loop.stop_reason}, {len(outcome.loop.tool_calls)} tool calls",
+        )
+    except (LLMUnavailable, BudgetExceeded) as exc:
+        outcome.degrade(f"agent loop failed: {exc}")
+    if state.result is None:
+        if outcome.mode == "full":
+            outcome.degrade("the agent loop ended without a plan")
+        outcome.event("degraded", "solving a deterministic retrieval instead")
+        _fallback_retrieval(state, state.constraints)
+        solve_itinerary(state, {})
+
+
+def _basic(llm: ChatClient, outcome: TripOutcome, reason: str, today: date) -> TripOutcome:
+    """The last rung: one cheap-model call for a plain itinerary, under BASIC_NOTICE. If that call
+    fails too, the outcome stays failed."""
+    outcome.event("degraded", f"{reason}; writing a basic itinerary instead")
+    outcome.failure_reason = reason  # what made it basic outranks anything that only degraded it
+    # Nothing matched to the database survives: basic places are never linked to real ones.
+    outcome.city, outcome.result, outcome.names, outcome.reasons = None, None, {}, {}
+    try:
+        result = llm.chat(
+            model=get_settings().llm_model_cheap,
+            messages=[
+                {"role": "system", "content": prompts.load("basic").render(today=today)},
+                {"role": "user", "content": outcome.request},
+            ],
+            purpose="basic",
+            ledger=outcome.ledger,
+            max_tokens=1200,
+        )
+    except (LLMUnavailable, BudgetExceeded) as exc:
+        outcome.event("degraded", f"basic itinerary failed too: {exc}")
+        return outcome
+    if not result.content or not result.content.strip():
+        outcome.event("degraded", "basic itinerary came back empty")
+        return outcome
+    outcome.status, outcome.mode = "planned", "basic"
+    outcome.explanation = f"{BASIC_NOTICE}\n\n{result.content.strip()}"
+    outcome.event("rendered", f"basic itinerary, {len(outcome.explanation)} characters")
     return outcome
 
 

@@ -7,7 +7,8 @@ from typing import Any
 import psycopg
 import pytest
 
-from backend.harness.orchestrator import plan_request
+from backend.config import get_settings
+from backend.harness.orchestrator import BASIC_NOTICE, plan_request
 from backend.llm.gateway import LLMUnavailable
 from backend.retrieval.repository import PlaceRepository
 from tests.harness.fake_llm import FakeLLM, as_json, text, tools
@@ -76,6 +77,7 @@ def test_request_to_explained_itinerary(
         "parse": "parse@v1",
         "agent": "agent@v1",
         "explain": "explain@v2",
+        "basic": "basic@v1",
     }
     # 6 calls, each charged $0.01 by the fake
     assert [c.purpose for c in outcome.ledger.calls] == [
@@ -105,8 +107,76 @@ def test_agent_failure_falls_back_to_a_deterministic_plan(
     llm = FakeLLM([as_json(PARSED), down, text("Here is your plan.")])
     outcome = plan(conn, llm)
     assert outcome.status == "planned" and outcome.mode == "degraded"
+    assert outcome.failure_reason == "agent loop failed: provider down"
     assert any(stage == "degraded" for stage, _ in outcome.events)
     assert city["Blue Note Cellar"] in {s.place_id for d in outcome.result.days for s in d.stops}
+
+
+def down(messages: Any) -> Any:
+    raise LLMUnavailable("provider down")
+
+
+BASIC_PLAN = "Day 1\nMorning: the harbour museum.\nEvening: a live jazz club."
+
+
+def test_model_down_at_parse_gives_a_basic_itinerary(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    llm = FakeLLM([down, text(BASIC_PLAN)])
+    outcome = plan(conn, llm)
+    assert (outcome.status, outcome.mode) == ("planned", "basic")
+    assert outcome.failure_reason == "parse failed: provider down"
+    assert outcome.explanation == f"{BASIC_NOTICE}\n\n{BASIC_PLAN}"
+    assert outcome.result is None and outcome.city is None
+    # one call, on the cheap model, sent the raw request and nothing retrieved
+    assert llm.sent[-1]["model"] == get_settings().llm_model_cheap
+    assert llm.sent[-1]["messages"][1]["content"] == REQUEST
+    assert [c.purpose for c in outcome.ledger.calls] == ["basic"]
+    assert outcome.prompt_versions["basic"] == "basic@v1"
+
+
+def test_model_down_for_the_basic_call_too_fails_the_trip(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    outcome = plan(conn, FakeLLM([down, down]))
+    assert outcome.status == "failed" and outcome.explanation is None
+    assert outcome.events[-1] == ("degraded", "basic itinerary failed too: provider down")
+
+
+def test_spent_budget_fails_without_a_basic_call(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    llm = FakeLLM([as_json(PARSED)])
+    repo = PlaceRepository(conn, TopicEmbedder())
+    outcome = plan_request(
+        REQUEST, llm, repo, straight_line_times(conn), today=date(2031, 6, 1), max_cost_usd=0.0
+    )
+    assert outcome.status == "failed" and llm.sent == []
+
+
+class BrokenSearch(PlaceRepository):
+    """The database goes away once retrieval starts."""
+
+    def search(self, query: Any) -> Any:
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+
+def test_database_failure_mid_plan_gives_a_basic_itinerary(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    # Nothing named to look up, so the first search is the deterministic retrieval after the
+    # agent gives up without a plan.
+    parsed = {**PARSED, "must_include": []}
+    llm = FakeLLM([as_json(parsed), text("I couldn't search."), text(BASIC_PLAN)])
+    repo = BrokenSearch(conn, TopicEmbedder())
+    outcome = plan_request(
+        REQUEST, llm, repo, straight_line_times(conn), today=date(2031, 6, 1), max_cost_usd=1.0
+    )
+    assert (outcome.status, outcome.mode) == ("planned", "basic")
+    assert outcome.failure_reason == "database failed: server closed the connection unexpectedly"
+    assert outcome.constraints is not None and outcome.constraints.city == "Lakeside"
+    assert outcome.explanation is not None and outcome.explanation.startswith(BASIC_NOTICE)
+    assert [c.purpose for c in outcome.ledger.calls] == ["parse", "agent", "basic"]
 
 
 def test_clarifying_question_ends_the_trip_early(

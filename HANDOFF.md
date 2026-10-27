@@ -208,8 +208,16 @@ Suggested split (one PR each):
   `GET /trips/{id}/events` with `Last-Event-ID` replay from `trip_events` then LISTEN/NOTIFY. The
   API defers through `defer_app` (no task imports): Procrastinate imports an app's `import_paths`
   on every `configure_task`, which would load the harness and solvers into the API.
-- **7c** Degradation ladder: infeasible → relax the lowest-priority constraint; basic mode (single
-  LLM call, labeled honestly, spec text verbatim); circuit-breaker integration; fallback-rate metric.
+- **7c** Degradation ladder, in parts:
+  - **7c-1 (done in its PR)** Basic mode: one cheap-model call from the raw request under the
+    spec's notice (`BASIC_NOTICE`, prepended by code), when parse exhausts the gateway's retries or
+    the database fails before there is a plan. A solved plan is never swapped for a basic one; a
+    spent budget fails the trip. `trips.failure_reason` now also records why a done trip is
+    degraded or basic.
+  - **7c-2** Infeasible → relax the lowest-priority constraint and report what was dropped; too
+    few candidates → widen the radius once, then degrade.
+  - **7c-3** Circuit breakers for the other dependencies (OSRM, later verification); per-stage
+    timeouts; fallback-rate-by-stage metric.
 - Then wire the `waypoint` eval arm (`eval/arms.py` PendingArm) to the harness.
 
 The spec's Phase 7 text and the endpoints table are in

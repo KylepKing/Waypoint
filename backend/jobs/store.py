@@ -71,6 +71,7 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
     with conn.transaction():
         updated = conn.execute(
             "UPDATE trips SET status = 'done', outcome = %(outcome)s, mode = %(mode)s,"
+            " failure_reason = %(failure_reason)s,"
             " city_id = (SELECT id FROM cities WHERE slug = %(city)s),"
             " snapshot_date = (SELECT snapshot_date FROM cities WHERE slug = %(city)s),"
             " question = %(question)s, explanation = %(explanation)s,"
@@ -79,6 +80,7 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
             {
                 "outcome": outcome.status,
                 "mode": outcome.mode,
+                "failure_reason": outcome.failure_reason,
                 "city": outcome.city,
                 "question": outcome.question,
                 "explanation": outcome.explanation,
