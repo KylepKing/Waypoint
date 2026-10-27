@@ -1,0 +1,280 @@
+"""The agent's tools and the state they share for one trip (spec: tool loop).
+
+Each tool has a name, a strict JSON schema and a handler. Handlers return small JSON-able dicts:
+everything the model reads costs tokens, so results carry ids, names and the few facts the model
+needs to decide its next step, not whole records. A handler error goes back to the model as a
+tool result, so it can correct itself; it never ends the trip.
+
+Registered now: search_places, get_place_details, solve_itinerary. verify_places (Phase 8) and
+build_links (Phase 9) join the registry when those layers exist.
+"""
+
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any
+
+from backend.harness.constraints import TripConstraints
+from backend.pipeline.parse_hours import effective_spans
+from backend.retrieval.candidates import SolverInput, TripRequestParts, build
+from backend.retrieval.queries import Area, PlaceHit, PlaceQuery, merge
+from backend.retrieval.repository import PlaceRepository
+from backend.solvers import chain
+from backend.solvers.models import SolveResult, clock
+
+CATEGORIES = ["attraction", "restaurant", "venue", "hotel"]
+QUIET_FLOOR = 0.2  # "quiet" means a noise score at least this good (scores run -1..1)
+WALKABLE_FLOOR = 0.2
+MAX_RESULTS = 15
+
+
+@dataclass
+class TripState:
+    """What one trip's tools have found so far. The harness reads it after the loop."""
+
+    city: str  # slug
+    constraints: TripConstraints
+    repo: PlaceRepository
+    ensure_travel_times: Callable[[Sequence[str]], object]
+    chain_options: chain.ChainOptions = field(default_factory=chain.ChainOptions)
+    stops: dict[str, PlaceHit] = field(default_factory=dict)
+    hotels: dict[str, PlaceHit] = field(default_factory=dict)
+    must_include: dict[str, str] = field(default_factory=dict)  # place id -> name asked for
+    avoid: set[str] = field(default_factory=set)  # place ids the traveler wants skipped
+    solver_input: SolverInput | None = None
+    result: SolveResult | None = None
+    solves: int = 0
+
+    def add(self, hits: Sequence[PlaceHit]) -> None:
+        for hit in hits:
+            pool = self.hotels if hit.category == "hotel" else self.stops
+            pool[hit.id] = merge([pool[hit.id]], [hit])[0] if hit.id in pool else hit
+
+    def names(self) -> dict[str, str]:
+        return {h.id: h.name for h in [*self.stops.values(), *self.hotels.values()]}
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    handler: Callable[[TripState, dict[str, Any]], dict[str, Any]]
+
+    def schema(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+                "strict": True,
+            },
+        }
+
+
+def _object(properties: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+# --- search_places -------------------------------------------------------------------------------
+
+
+def search_places(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
+    categories = [c for c in args["categories"] if c in CATEGORIES]
+    aspects: list[tuple[str, float]] = []
+    if args["quiet"]:
+        aspects.append(("noise", QUIET_FLOOR))
+    if args["walkable"]:
+        aspects.append(("walkability", WALKABLE_FLOOR))
+    area = None
+    if args["near_place_id"]:
+        anchor = state.stops.get(args["near_place_id"]) or state.hotels.get(args["near_place_id"])
+        if anchor is None:
+            return {"error": "near_place_id must be an id from an earlier result"}
+        area = Area(anchor.lat, anchor.lon, float(args["radius_m"] or 1500))
+    hits = state.repo.search(
+        PlaceQuery(
+            city=state.city,
+            text=args["query"],
+            categories=tuple(categories),
+            area=area,
+            min_aspects=tuple(aspects),
+            limit=max(1, min(int(args["limit"] or 10), MAX_RESULTS)),
+        )
+    )
+    state.add(hits)
+    return {
+        "results": [
+            {
+                "id": h.id,
+                "name": h.name,
+                "category": h.category,
+                "match": None if h.similarity is None else round(h.similarity, 2),
+                **({"distance_m": round(h.distance_m)} if h.distance_m is not None else {}),
+            }
+            for h in hits
+        ],
+        "pool": {"stops": len(state.stops), "hotels": len(state.hotels)},
+    }
+
+
+SEARCH = Tool(
+    "search_places",
+    "Find places in the trip's city by meaning, optionally near a place already found. Only places "
+    "with known opening hours are returned (hotels always). Every result joins the candidate pool "
+    "the solver will choose from.",
+    _object(
+        {
+            "query": {"type": "string", "description": "what the places should be about"},
+            "categories": {
+                "type": "array",
+                "items": {"type": "string", "enum": CATEGORIES},
+                "description": "empty for any",
+            },
+            "near_place_id": {
+                "type": ["string", "null"],
+                "description": "an id from an earlier result to search around",
+            },
+            "radius_m": {"type": ["integer", "null"], "description": "with near_place_id; 1500"},
+            "quiet": {"type": "boolean", "description": "only places scored as quiet"},
+            "walkable": {"type": "boolean", "description": "only places in walkable areas"},
+            "limit": {"type": ["integer", "null"], "description": f"1-{MAX_RESULTS}, default 10"},
+        }
+    ),
+    search_places,
+)
+
+
+# --- get_place_details ---------------------------------------------------------------------------
+
+
+def get_place_details(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
+    ids = [i for i in args["place_ids"][:10] if i in state.stops or i in state.hotels]
+    hours = state.repo.hours(ids)
+    trip_days = [
+        state.constraints.start_date + timedelta(days=i) for i in range(state.constraints.nights)
+    ]
+    details = []
+    for pid in ids:
+        hit = state.stops.get(pid) or state.hotels[pid]
+        place_hours = hours.get(pid)
+        opening = {}
+        for day in trip_days:
+            spans = (
+                effective_spans(place_hours.weekly, place_hours.exceptions, day)
+                if place_hours
+                else []
+            )
+            opening[str(day)] = (
+                (", ".join(f"{s.opens:%H:%M}-{s.closes:%H:%M}" for s in spans) or "closed")
+                if place_hours
+                else "unknown"
+            )
+        details.append(
+            {
+                "id": pid,
+                "name": hit.name,
+                "category": hit.category,
+                "description": (hit.description or "")[:200],
+                "hours_on_trip_days": opening,
+                "aspects": {k: round(v, 2) for k, v in hit.aspects.items()},
+                "price_cents": hit.price_cents,
+            }
+        )
+    return {"places": details}
+
+
+DETAILS = Tool(
+    "get_place_details",
+    "Opening hours on each trip day, description, aspect scores (noise: positive is quiet; "
+    "walkability) and price for up to 10 places from earlier results.",
+    _object({"place_ids": {"type": "array", "items": {"type": "string"}}}),
+    get_place_details,
+)
+
+
+# --- solve_itinerary -----------------------------------------------------------------------------
+
+
+def solve_itinerary(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
+    if not state.hotels:
+        return {"error": "no hotels in the pool yet: search for lodging first"}
+    if not state.stops:
+        return {"error": "no places to visit in the pool yet: search first"}
+    c = state.constraints
+    stops = [h for h in state.stops.values() if h.id not in state.avoid]
+    request = TripRequestParts(
+        dates=tuple(c.start_date + timedelta(days=i) for i in range(c.nights)),
+        day_start=c.day_start,
+        day_end=c.day_end,
+        travelers=c.travelers,
+        budget_cents=c.budget_cents,
+        must_include=frozenset(state.must_include),
+    )
+    solver_input = build(
+        state.repo, request, stops, list(state.hotels.values()), state.ensure_travel_times
+    )
+    result = chain.plan_trip(
+        solver_input.trip,
+        solver_input.hotels,
+        solver_input.candidates,
+        solver_input.matrix,
+        state.chain_options,
+    )
+    state.solver_input, state.result = solver_input, result
+    state.solves += 1
+    return summarize(result, state.names())
+
+
+SOLVE = Tool(
+    "solve_itinerary",
+    "Plan the trip from the whole candidate pool: picks the hotel, fits stops to opening hours, "
+    "walking times, meal slots and the budget. Returns the plan, or why it is infeasible.",
+    _object({}),
+    solve_itinerary,
+)
+
+
+def summarize(result: SolveResult, names: dict[str, str]) -> dict[str, Any]:
+    dropped: dict[str, int] = {}
+    for d in result.dropped:
+        dropped[d.reason] = dropped.get(d.reason, 0) + 1
+    return {
+        "status": result.status,
+        "binding_constraint": result.binding_constraint,
+        "hotel": names.get(result.hotel_id or ""),
+        "days": [
+            {
+                "date": str(day.date),
+                "stops": [
+                    f"{clock(s.arrival):%H:%M} {names.get(s.place_id, s.place_id)}"
+                    + (f" ({s.meal})" if s.meal else "")
+                    for s in day.stops
+                ],
+                "walking_minutes": day.travel_minutes,
+            }
+            for day in result.days
+        ],
+        "dropped": dropped,
+    }
+
+
+TOOLS = {t.name: t for t in (SEARCH, DETAILS, SOLVE)}
+
+
+def run_tool(state: TripState, name: str, arguments: str) -> dict[str, Any]:
+    tool = TOOLS.get(name)
+    if tool is None:
+        return {"error": f"no tool named {name!r}"}
+    try:
+        args = json.loads(arguments or "{}")
+        return tool.handler(state, args)
+    except (ValueError, KeyError, TypeError, LookupError) as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}

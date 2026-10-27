@@ -12,6 +12,7 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
+from backend.names import name_score, normalize_name
 from backend.pipeline.parse_hours import ExceptionRow, TimeSpan, WeeklyRow
 from backend.retrieval.queries import PlaceHit, PlaceQuery, QueryEmbedder
 
@@ -46,6 +47,9 @@ class PlaceRepository:
         if query.categories:
             where.append(sql.SQL("p.category = ANY(%(categories)s)"))
             params["categories"] = list(query.categories)
+        if query.include_ids:
+            where.append(sql.SQL("p.id = ANY(%(include)s::uuid[])"))
+            params["include"] = list(query.include_ids)
         if query.exclude_ids:
             where.append(sql.SQL("p.id <> ALL(%(exclude)s::uuid[])"))
             params["exclude"] = list(query.exclude_ids)
@@ -145,6 +149,39 @@ class PlaceRepository:
             {"mode": mode, "ids": list(place_ids)},
         ).fetchall()
         return {(a, b): s for a, b, s in rows}
+
+    def city_slug(self, name: str) -> str | None:
+        """The loaded city a traveler means by `name` ("New Orleans", "new-orleans"), or None."""
+        rows = self.conn.execute("SELECT slug, name FROM cities").fetchall()
+        wanted = normalize_name(name)
+        for slug, city_name in rows:
+            if wanted in (normalize_name(slug), normalize_name(city_name)):
+                return str(slug)
+        return None
+
+    def city_names(self) -> list[str]:
+        return [r[0] for r in self.conn.execute("SELECT name FROM cities ORDER BY name").fetchall()]
+
+    def find_by_name(self, city: str, name: str, limit: int = 3) -> list[PlaceHit]:
+        """Places in the city whose name matches `name` (backend/names.py), best match first.
+        For resolving a must-include place the traveler named. Ignores the opening-hours rule:
+        a named place must be found even if it can't be scheduled, so the plan can say why."""
+        city_id = self._city_id(city)
+        rows = self.conn.execute(
+            "SELECT id::text, name FROM places WHERE city_id = %s", (city_id,)
+        ).fetchall()
+        scored = sorted(
+            ((name_score(name, n), pid) for pid, n in rows if name_score(name, n) >= 85),
+            key=lambda sp: -sp[0],
+        )
+        ids = [pid for _, pid in scored[:limit]]
+        if not ids:
+            return []
+        hits = self.search(
+            PlaceQuery(city=city, limit=len(ids), require_hours=False, include_ids=tuple(ids))
+        )
+        order = {pid: i for i, pid in enumerate(ids)}
+        return sorted(hits, key=lambda h: order[h.id])
 
     def _city_id(self, slug: str) -> Any:
         row = self.conn.execute("SELECT id FROM cities WHERE slug = %s", (slug,)).fetchone()

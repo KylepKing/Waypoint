@@ -48,3 +48,7 @@ def conn(database_url: str) -> Iterator[psycopg.Connection[Any]]:
     with psycopg.connect(database_url) as connection:
         yield connection
         connection.rollback()
+
+
+# Shared fixtures defined next to the tests that introduced them.
+from tests.integration.test_solver_input import city  # noqa: E402, F401

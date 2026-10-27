@@ -40,6 +40,7 @@ class PlaceQuery:
     # start and end, not visits, so they are exempt.
     require_hours: bool = True
     exclude_ids: tuple[str, ...] = ()
+    include_ids: tuple[str, ...] = ()  # only these places (e.g. to fetch named ones)
 
     def __post_init__(self) -> None:
         if self.limit < 1:
