@@ -81,7 +81,7 @@ class TripView(BaseModel):
     mode: Literal["full", "degraded", "basic"]
     failure_reason: str | None
     question: str | None
-    explanation: str | None
+    explanation: str | None  # in basic mode, the notice and the whole (unverified) itinerary
     binding_constraint: str | None
     city: CityRef | None
     constraints: TripConstraintsView | None
