@@ -131,9 +131,9 @@ labeled as estimates**, Google lookups capped (`ON_DEMAND_MAX_PLACES_LOOKUPS`=30
 home-currency equivalent (home currency from browser locale / IP region, remembered in a cookie);
 money becomes minor units + ISO 4217 code. Must land before 8b.
 
-**Open, awaiting the user:** whether on-demand cities get hours mainly from LLM web search (my
-recommendation: OSM first, web search for the shortlist only via the Phase 8 isolated extractor,
-Google Places off by default) — decision 8 step 2 is unchanged until confirmed.
+**Settled 2026-10-27:** on-demand cities get opening hours from OSM first, then an LLM web search for
+the shortlist only (through the Phase 8 isolated extractor), with Google Places off by default
+(decision 8 step 2).
 
 ---
 
@@ -183,7 +183,6 @@ Google Places off by default) — decision 8 step 2 is unchanged until confirmed
 | Infeasible → "relax lowest-priority constraint" | Not implemented; infeasible plans are returned with `binding_constraint` | Spec degradation ladder, Phase 7 |
 | CI doesn't run the eval suite | Needs a loaded city + LLM key in CI | Decide: rebuild city in CI (~15 min) vs self-hosted runner |
 | Model choice | Haiku 5.5 is listed at 1/10th of Haiku 4.5's price and supports batch | Changing the cheap model is a decision-5 change; matters for Phase 8 volume |
-| Pending decision 8 step 2 | see §4 | |
 
 ---
 

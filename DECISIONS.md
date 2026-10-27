@@ -5,6 +5,7 @@ future change is a deliberate reversal rather than a rediscovery.
 
 Decided 2026-09-29. Supersedes §0 of `SETUP-CHECKLIST.md`. Decision 5 revised 2026-10-13 (OpenRouter).
 Decisions 8 and 9 added 2026-10-20 (on-demand cities, currency).
+Decision 8 step 2 settled 2026-10-27 (where on-demand cities get opening hours).
 
 | # | Decision | Choice |
 |---|---|---|
@@ -227,7 +228,7 @@ Three kinds of city, from best data to least:
 | | Curated city | On-demand city | Basic mode |
 |---|---|---|---|
 | How it gets data | Offline pipeline: OSM extract, Wikivoyage, OSRM graph (Phase 2) | Built during the first request for it, from online sources (below) | None |
-| Opening hours | OSM, checked live before solving (Phase 8) | Online lookups (Phase 8 providers) | Not checked |
+| Opening hours | OSM, checked live before solving (Phase 8) | OSM first, then a web search for the shortlist (Phase 8 extractor); Google Places off by default | Not checked |
 | Walking times | Real, from our OSRM graph | **LLM estimates, labeled as estimates** | Not checked |
 | Solver, budget, checker | Yes | Yes | No |
 | When | Default | The city isn't curated | Even the on-demand build failed |
@@ -241,8 +242,15 @@ resort on the degradation ladder.
 1. **Places**: OpenStreetMap's live query service (Overpass) for the trip's area, run through the
    same category rules and hours parser as the curated pipeline (`pipeline/osm_tags.py`,
    `pipeline/parse_hours.py`), plus the city's Wikivoyage page through the Wikivoyage API.
-2. **Fill gaps online**: the Phase 8 verification providers look up hours and status for the
-   candidates that need them.
+2. **Fill gaps online**, in this order (user decision, 2026-10-27):
+   1. **OSM hours** from the Overpass pull in step 1, through `pipeline/parse_hours.py`. Free, and
+      tried for every place.
+   2. **LLM web search for the shortlist only**: once retrieval has narrowed to the candidates
+      likely to be planned (roughly 20–30), look up hours and status for the ones OSM left blank.
+      Pages go through the Phase 8 isolated extractor, never straight into the prompt.
+   3. **Google Places is off by default.** When it is enabled, it is a provider like the others and
+      stays under the lookup caps below.
+   A place none of these can confirm is kept but marked unverified, the same as at the lookup cap.
 3. **Walking times**: estimated by the LLM, with no routing API calls (user decision: no paid
    routing for cities we don't have). Stored as `travel_times` rows marked as estimates.
 4. **Plan** with the same retrieval, solver chain and checker.
