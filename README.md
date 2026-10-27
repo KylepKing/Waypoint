@@ -65,6 +65,21 @@ Later phases call it per request; to try it by hand:
 docker compose run --rm worker python -m backend.pipeline.matrix new-orleans --category attraction --limit 40
 ```
 
+## Planning a trip
+
+`backend/harness/` turns a plain-English request into an itinerary: the model parses it into
+structured constraints, an agent searches for places with tools, the solver plans the days, and the
+model writes a short explanation. Needs the database, a loaded city and OSRM running.
+
+```bash
+docker compose --profile routing up -d osrm
+docker compose run --rm dev python -m backend.harness.run "Two nights in New Orleans from Nov 12 for two, live jazz and Creole food, about $900"
+```
+
+It prints the plan, each stage, and every model call with its tokens and cost. A trip stops spending
+at `--max-cost-usd` ($1 by default); a typical two-night trip is about six calls and $0.10-0.15.
+Prompts live in `backend/harness/prompts/`, one versioned file each.
+
 ## Evaluation
 
 `eval/` scores itineraries from any planner against the database, so different planners can be
