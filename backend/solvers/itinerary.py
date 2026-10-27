@@ -233,7 +233,7 @@ def assemble(
     if missing and status in ("optimal", "feasible"):
         status = "infeasible"
         reason = {d.place_id: d.reason for d in dropped}[missing[0].place_id]
-        binding = f"must_include: {missing[0].name} ({_explain(reason)})"
+        binding = f"must_include: {missing[0].name} ({explain_drop(reason)})"
     cost = trip.nights * hotel.price_cents_per_night + trip.travelers * sum(
         c.price_cents for c in candidates if c.place_id in visited
     )
@@ -248,7 +248,7 @@ def assemble(
     )
 
 
-def _explain(reason: DropReason) -> str:
+def explain_drop(reason: DropReason) -> str:
     return {
         "closed": "closed on every day of the trip",
         "unreachable": "no walking route from the hotel",

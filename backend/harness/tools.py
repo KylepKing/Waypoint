@@ -9,6 +9,7 @@ Registered now: search_places, get_place_details, solve_itinerary. verify_places
 build_links (Phase 9) join the registry when those layers exist.
 """
 
+import dataclasses
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -27,6 +28,8 @@ CATEGORIES = ["attraction", "restaurant", "venue", "hotel"]
 QUIET_FLOOR = 0.2  # "quiet" means a noise score at least this good (scores run -1..1)
 WALKABLE_FLOOR = 0.2
 MAX_RESULTS = 15
+MIN_NEARBY = 3  # fewer results than this (or than asked for) around a place widens the radius
+WIDEN_FACTOR = 2
 
 
 @dataclass
@@ -99,18 +102,23 @@ def search_places(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
         if anchor is None:
             return {"error": "near_place_id must be an id from an earlier result"}
         area = Area(anchor.lat, anchor.lon, float(args["radius_m"] or 1500))
-    hits = state.repo.search(
-        PlaceQuery(
-            city=state.city,
-            text=args["query"],
-            categories=tuple(categories),
-            area=area,
-            min_aspects=tuple(aspects),
-            limit=max(1, min(int(args["limit"] or 10), MAX_RESULTS)),
-        )
+    query = PlaceQuery(
+        city=state.city,
+        text=args["query"],
+        categories=tuple(categories),
+        area=area,
+        min_aspects=tuple(aspects),
+        limit=max(1, min(int(args["limit"] or 10), MAX_RESULTS)),
     )
+    hits = state.repo.search(query)
+    # Too little nearby: widen the radius once (spec: degradation), and say so.
+    widened = area is not None and len(hits) < min(query.limit, MIN_NEARBY)
+    if widened and area is not None:
+        area = Area(area.lat, area.lon, area.radius_m * WIDEN_FACTOR)
+        hits = state.repo.search(dataclasses.replace(query, area=area))
     state.add(hits)
     return {
+        **({"radius_m": round(area.radius_m), "widened": True} if widened and area else {}),
         "results": [
             {
                 "id": h.id,
@@ -142,7 +150,10 @@ SEARCH = Tool(
                 "type": ["string", "null"],
                 "description": "an id from an earlier result to search around",
             },
-            "radius_m": {"type": ["integer", "null"], "description": "with near_place_id; 1500"},
+            "radius_m": {
+                "type": ["integer", "null"],
+                "description": "with near_place_id; 1500. Doubled once if too little is found",
+            },
             "quiet": {"type": "boolean", "description": "only places scored as quiet"},
             "walkable": {"type": "boolean", "description": "only places in walkable areas"},
             "limit": {"type": ["integer", "null"], "description": f"1-{MAX_RESULTS}, default 10"},
