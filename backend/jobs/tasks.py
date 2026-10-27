@@ -1,0 +1,153 @@
+"""Worker tasks: plan a queued trip in the background (spec: Phase 7).
+
+    plan_trip(trip_id)
+      start      the trip goes queued -> running (attempts + 1)
+      budget     the month's model spend so far caps this trip's spend, under LLM_TRIP_BUDGET_USD
+      plan       harness.orchestrator.plan_request in a thread, each stage written to trip_events
+                 (and NOTIFY'd) as it happens, each model call written to llm_calls as it's made
+      save       the plan, constraints, days and stops in one transaction; status done
+
+Any failure, including JOB_TIMEOUT_SECONDS passing, marks the trip failed with a reason and a
+`failed` event. There is no automatic retry: a re-run spends model money again, and the harness
+already degrades rather than raising for the failures it expects.
+"""
+
+import asyncio
+import logging
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from functools import lru_cache
+from typing import Any
+
+import psycopg
+
+from backend.config import get_settings
+from backend.db.session import sync_database_url
+from backend.harness.orchestrator import plan_request
+from backend.jobs import store
+from backend.jobs.app import PLAN_TRIP, TRIPS_QUEUE, app
+from backend.llm.gateway import CallRecord, ChatClient, ChatResult, Gateway, Ledger
+from backend.retrieval.queries import QueryEmbedder
+from backend.retrieval.repository import PlaceRepository
+
+logger = logging.getLogger(__name__)
+
+Connect = Callable[[], AbstractContextManager[psycopg.Connection[Any]]]
+
+
+@dataclass(frozen=True)
+class Planner:
+    """What a planning job runs with. Tests swap in a scripted model and a test database."""
+
+    status_connection: Connect  # autocommit: status, events and spend are visible at once
+    work_connection: Connect  # the harness's reads and the walking-time cache
+    llm: ChatClient
+    embedder: QueryEmbedder
+    ensure_travel_times: Callable[[psycopg.Connection[Any]], Callable[[Sequence[str]], object]]
+    trip_budget_usd: float
+    monthly_budget_usd: float
+    timeout_seconds: float
+    today: Callable[[], date] = lambda: datetime.now(UTC).date()
+
+
+@app.task(name=PLAN_TRIP, queue=TRIPS_QUEUE)
+async def plan_trip(trip_id: str) -> None:
+    await run_trip(trip_id, await asyncio.to_thread(_planner))
+
+
+async def run_trip(trip_id: str, planner: Planner) -> None:
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(plan_once, trip_id, planner), planner.timeout_seconds
+        )
+        return
+    except TimeoutError:
+        reason = f"planning took longer than {planner.timeout_seconds:g}s"
+    except Exception as exc:
+        logger.exception("trip %s failed", trip_id)
+        reason = f"{type(exc).__name__}: {exc}"
+    # The planning thread can't be stopped, so it may still be running; the store's status guard
+    # turns whatever it writes after this into a no-op.
+    await asyncio.to_thread(_fail, trip_id, reason, planner)
+
+
+def plan_once(trip_id: str, planner: Planner) -> None:
+    with planner.status_connection() as db:
+        request = store.start(db, trip_id)
+        if request is None:
+            logger.info("trip %s is not waiting to run; skipping", trip_id)
+            return
+        left = planner.monthly_budget_usd - store.month_spend_usd(db)
+        if left <= 0:
+            store.fail(
+                db, trip_id, f"the ${planner.monthly_budget_usd:.2f} monthly budget is spent"
+            )
+            return
+
+        llm = RecordingLLM(planner.llm, lambda call: store.record_call(db, trip_id, call))
+        with planner.work_connection() as work:
+            outcome = plan_request(
+                request,
+                llm,
+                PlaceRepository(work, planner.embedder),
+                planner.ensure_travel_times(work),
+                today=planner.today(),
+                max_cost_usd=min(planner.trip_budget_usd, left),
+                on_event=lambda stage, detail: store.record_event(db, trip_id, stage, detail),
+            )
+        if outcome.status == "failed":
+            store.fail(db, trip_id, outcome.events[-1][1] if outcome.events else "planning failed")
+        elif not store.save_outcome(db, trip_id, outcome):
+            logger.warning("trip %s finished after it was marked failed; result dropped", trip_id)
+
+
+@dataclass(frozen=True)
+class RecordingLLM:
+    """Writes each model call as soon as it returns, so the month's spend is current for every
+    other job, and a trip that crashes or times out still has its calls counted."""
+
+    inner: ChatClient
+    record: Callable[[CallRecord], None]
+
+    def chat(self, *, ledger: Ledger, **kwargs: Any) -> ChatResult:
+        before = len(ledger.calls)
+        try:
+            return self.inner.chat(ledger=ledger, **kwargs)
+        finally:
+            for call in ledger.calls[before:]:
+                self.record(call)
+
+
+def _fail(trip_id: str, reason: str, planner: Planner) -> None:
+    with planner.status_connection() as db:
+        store.fail(db, trip_id, reason)
+
+
+@lru_cache
+def _planner() -> Planner:
+    """The worker's real dependencies, built once per process: the embedding model loads once,
+    and the gateway's circuit breaker sees every job's failures."""
+    from backend.pipeline.matrix import ensure_walking_times
+    from backend.retrieval.queries import local_embedder
+
+    settings = get_settings()
+
+    def osrm(conn: psycopg.Connection[Any]) -> Callable[[Sequence[str]], None]:
+        def ensure(ids: Sequence[str]) -> None:
+            ensure_walking_times(conn, ids)
+            conn.commit()
+
+        return ensure
+
+    return Planner(
+        status_connection=lambda: psycopg.connect(sync_database_url(), autocommit=True),
+        work_connection=lambda: psycopg.connect(sync_database_url()),
+        llm=Gateway(),
+        embedder=local_embedder(),
+        ensure_travel_times=osrm,
+        trip_budget_usd=settings.llm_trip_budget_usd,
+        monthly_budget_usd=settings.llm_monthly_budget_usd,
+        timeout_seconds=settings.job_timeout_seconds,
+    )

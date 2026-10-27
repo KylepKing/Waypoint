@@ -10,7 +10,7 @@ Each stage records an event; the harness, not the stages, decides what happens w
   food and lodging) is solved instead, and the trip is marked degraded
 - the explanation call fails: a plain template explanation, so the plan still goes out
 
-Synchronous for now; Phase 7 runs it as a background job with progress events.
+Synchronous; backend/jobs runs it as a background job, streaming events through `on_event`.
 """
 
 import json
@@ -49,6 +49,7 @@ class TripOutcome:
     status: Status = "failed"
     mode: Mode = "full"
     constraints: TripConstraints | None = None
+    city: str | None = None  # the loaded city's slug, once resolved
     question: str | None = None
     result: SolveResult | None = None
     names: dict[str, str] = field(default_factory=dict)
@@ -58,9 +59,13 @@ class TripOutcome:
     ledger: Ledger = field(default_factory=Ledger)
     prompt_versions: dict[str, str] = field(default_factory=dict)
     loop: LoopResult | None = None
+    # Called with each event as it happens, so a job can stream progress (Phase 7).
+    on_event: Callable[[str, str], object] | None = field(default=None, repr=False)
 
     def event(self, stage: str, detail: str) -> None:
         self.events.append((stage, detail))
+        if self.on_event is not None:
+            self.on_event(stage, detail)
 
 
 def plan_request(
@@ -72,8 +77,9 @@ def plan_request(
     today: date,
     max_cost_usd: float = 1.0,
     chain_options: chain.ChainOptions = AGENT_CHAIN,
+    on_event: Callable[[str, str], object] | None = None,
 ) -> TripOutcome:
-    outcome = TripOutcome(request, ledger=Ledger(cap_usd=max_cost_usd))
+    outcome = TripOutcome(request, ledger=Ledger(cap_usd=max_cost_usd), on_event=on_event)
     outcome.prompt_versions = {n: prompts.load(n).id for n in ("parse", "agent", "explain")}
 
     # 1. parse
@@ -97,6 +103,7 @@ def plan_request(
         outcome.status = "unsupported_city"
         outcome.event("parsed", f"no data for {constraints.city!r}")
         return outcome
+    outcome.city = city
     state = TripState(city, constraints, repo, ensure_travel_times, chain_options)
     missing = _resolve_named_places(state, constraints)
     if missing:
