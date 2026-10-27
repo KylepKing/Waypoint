@@ -94,6 +94,14 @@ docker compose run --rm dev python -m eval.run_eval --arms replay:eval/runs/mine
 | `waypoint` | The full pipeline. Arrives with Phases 5-7. |
 | `replay:<dir>` | Plans saved as `<dir>/<case id>.json` (a plan, or `{"infeasible": "why"}`), from any source. Free. |
 
+**Search quality** is measured separately, against hand-labeled answers per city in
+`eval/relevance/<city>.json` (each query graded: 2 = clearly right, 1 = reasonable). It reports
+precision@5, nDCG@10, recall@15 and how often one name (a chain's branches) repeats in the top 10:
+
+```bash
+docker compose run --rm dev python -m eval.retrieval_eval
+```
+
 ## Checks
 
 Lint, type-check and tests run in a `dev` container with the repo mounted, so they behave the same on

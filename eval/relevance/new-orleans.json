@@ -1,0 +1,185 @@
+{
+  "city": "new-orleans",
+  "snapshot_date": "2026-10-13",
+  "labeled_by": "Claude (AI), from candidate pools of search results plus keyword matches, and general knowledge of these places; worth a human review",
+  "notes": "Grades: 2 = clearly what the query asks for, 1 = a reasonable answer, unlabeled = not. Labels only places search can return (with opening hours, or hotels); famous places without OSM hours, such as City Park, Audubon Park and many jazz clubs, are left out of search by the hours rule, and that is a data-coverage problem, not a search one.",
+  "queries": [
+    {
+      "id": "live-jazz",
+      "text": "live jazz",
+      "categories": ["venue"],
+      "relevant": {
+        "Snug Harbor": 2,
+        "Preservation Hall": 2,
+        "Fritzel's European Jazz Pub": 2,
+        "Le Bon Temps Roulé": 1,
+        "Lafitte’s Blacksmith Shop": 1,
+        "Broadside": 1
+      }
+    },
+    {
+      "id": "history-museum",
+      "text": "history museum",
+      "categories": ["attraction"],
+      "relevant": {
+        "The National World War II Museum": 2,
+        "The Cabildo": 2,
+        "The Presbytère": 2,
+        "Historic New Orleans Collection": 2,
+        "New Orleans Pharmacy Museum": 2,
+        "1850 House": 2,
+        "Confederate Memorial Hall;Confederate Memorial Hall Museum": 2,
+        "New Orleans African American Museum": 2,
+        "Katrina National Memorial Museum": 2,
+        "Museum of the Southern Jewish Experience": 2,
+        "Pitot House": 2,
+        "Lower Ninth Ward Living Museum": 2,
+        "New Orleans Mint": 1,
+        "Louisiana State Museum Library": 1,
+        "The Historic New Orleans Collection - Williams Research Center": 1,
+        "Southern Food & Beverage Museum": 1,
+        "Jean Lafitte National Historical Park and Preserve French Quarter Visitor Center": 1,
+        "New Orleans Jazz Museum": 1,
+        "New Orleans Historic Voodoo Museum": 1,
+        "The Sazerac House": 1
+      }
+    },
+    {
+      "id": "creole-restaurant",
+      "text": "Creole restaurant",
+      "categories": ["restaurant"],
+      "relevant": {
+        "Olivier's Creole Restaurant": 2,
+        "Creole House Restaurant & Oyster Bar": 2,
+        "Zesty Creole": 2,
+        "Antoine's Restaurant": 2,
+        "Brennan's Restaurant": 2,
+        "Jacques-Imo's": 2,
+        "The Original French Market Restaurant & Bar": 2,
+        "Remoulade": 2,
+        "Restaurant Rebirth": 2,
+        "Compère Lapin": 1,
+        "Herbsaint": 1,
+        "Elizabeth's": 1,
+        "Boucherie": 1,
+        "Liuzza's": 1,
+        "Napoleon House": 1,
+        "Mulate's": 1,
+        "Felix's Restaurant & Oyster Bar": 1,
+        "Gallier’s Restaurant & Oyster Bar": 1,
+        "Bon Ton Cafe": 1,
+        "Venezia": 1,
+        "Sammy's Food Service & Deli": 1
+      }
+    },
+    {
+      "id": "art-gallery",
+      "text": "art gallery",
+      "categories": ["attraction"],
+      "relevant": {
+        "New Orleans Museum of Art": 2,
+        "Ogden Museum of Southern Art": 2,
+        "Second Story Gallery": 2,
+        "LeMieux Galleries": 2,
+        "Antenna": 2,
+        "The Front": 2,
+        "Staple Goods": 2,
+        "M.S. Rau": 1
+      }
+    },
+    {
+      "id": "parks-and-gardens",
+      "text": "parks and gardens",
+      "categories": ["attraction"],
+      "relevant": {
+        "Longue Vue House and Gardens": 2,
+        "New Orleans Botanical Gardens": 2,
+        "Woldenberg Riverfront Park": 2,
+        "Louis Armstrong Park Entrance": 1,
+        "Clay Square": 1
+      }
+    },
+    {
+      "id": "cocktail-bar",
+      "text": "cocktail bar",
+      "categories": ["venue"],
+      "relevant": {
+        "Pat O'Briens": 2,
+        "Hot Tin": 2,
+        "Lafitte’s Blacksmith Shop": 1,
+        "Henry's Gin Bar": 1,
+        "Bar Redux": 1,
+        "Touché Bar": 1,
+        "NOLA Distillery": 1,
+        "Molly's at the Market": 1,
+        "Rampart Treehouse": 1
+      }
+    },
+    {
+      "id": "things-for-kids",
+      "text": "things for kids",
+      "categories": ["attraction"],
+      "relevant": {
+        "Louisiana Children's Museum": 2,
+        "Audubon Insectarium": 2,
+        "The National World War II Museum": 1,
+        "New Orleans Museum of Art": 1,
+        "Vue Orleans": 1,
+        "New Orleans Botanical Gardens": 1
+      }
+    },
+    {
+      "id": "beignets-and-coffee",
+      "text": "beignets and coffee",
+      "categories": ["restaurant"],
+      "relevant": {
+        "Café du Monde": 2,
+        "Cafe Beignet": 2,
+        "French Truck Coffee": 2,
+        "CC's Community Coffee House": 2,
+        "Croissant d'Or on Chartres": 2,
+        "Fair Grinds Coffeehouse": 2,
+        "Cherry Espresso Bar": 2,
+        "Café Levant": 2,
+        "Districts Donut & Coffee Bar": 2,
+        "Stuph'D Beignets & Burgers": 1,
+        "Starbucks": 1,
+        "Cake Cafe & Bakery": 1
+      }
+    },
+    {
+      "id": "seafood-and-oysters",
+      "text": "seafood and oysters",
+      "categories": ["restaurant"],
+      "relevant": {
+        "Desire Oyster Bar": 2,
+        "Felix's Restaurant & Oyster Bar": 2,
+        "Gallier’s Restaurant & Oyster Bar": 2,
+        "Deanie's Seafood": 2,
+        "Grand Isle": 2,
+        "Seaworthy": 2,
+        "Creole House Restaurant & Oyster Bar": 2,
+        "The Blue Crab": 2,
+        "Clesi's Crawfish & Catering": 2,
+        "The Original French Market Restaurant & Bar": 2,
+        "Briquette": 2,
+        "Gris-Gris": 1,
+        "Katie's": 1,
+        "Antoine's Restaurant": 1,
+        "Remoulade": 1,
+        "New Orleans Hamburger & Seafood & Co.": 1,
+        "Mandina's": 1,
+        "Parasol's": 1
+      }
+    },
+    {
+      "id": "voodoo",
+      "text": "voodoo",
+      "categories": ["attraction"],
+      "relevant": {
+        "New Orleans Historic Voodoo Museum": 2,
+        "Haunted Museum & Voodoo Pharmacy": 2
+      }
+    }
+  ]
+}
