@@ -229,7 +229,13 @@ Suggested split (one PR each):
     under one LLM timeout left. Each fallback is saved by stage in `trips.fallbacks` (migration
     0005, also on `GET /trips/{id}`); `python -m eval.fallback_rate` reports the rate by stage.
     Verification gets its breaker when Phase 8 adds the provider.
-- Then wire the `waypoint` eval arm (`eval/arms.py` PendingArm) to the harness.
+- **`waypoint` eval arm (done in its PR)** `eval/arms.py` `WaypointArm` runs `plan_request`
+  exactly as the worker does (same trip spend cap, time budget, breakers), told only what every
+  arm is told. Its plan carries place ids; basic mode scores as no plan; infeasible is a refusal
+  with the binding constraint; clarify / unsupported city is a failed run. Fallbacks go into
+  results.jsonl and a "Fallbacks by stage" row in summary.md. Paid: run it only when asked, e.g.
+  `python -m eval.run_eval --arms waypoint --limit 1 --max-cost-usd 1` (the dev database must
+  be migrated to 0005 first).
 
 The spec's Phase 7 text and the endpoints table are in
 `Waypoint — technical specification and build plan.md` ("Job pipeline and API", "Degradation and

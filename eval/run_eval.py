@@ -56,6 +56,7 @@ class CaseResult:
             "passed": self.passed,
             "mode": out.mode,
             "reason": out.reason,
+            "fallbacks": list(out.fallbacks),
             "latency_seconds": round(out.latency_seconds, 3),
             "cost_usd": out.cost_usd,
             "tokens": out.tokens,
@@ -101,6 +102,11 @@ class ArmSummary:
             "total_cost_usd": round(sum(r.output.cost_usd for r in rs), 4),
             "mean_tokens": round(statistics.fmean(r.output.tokens for r in rs)),
             "fallback_rate": _rate([r.output.mode in ("degraded", "basic") for r in rs]),
+            # share of cases where each stage of the degradation ladder fell back
+            "fallback_rate_by_stage": {
+                stage: _rate([stage in r.output.fallbacks for r in rs])
+                for stage in sorted({s for r in rs for s in r.output.fallbacks})
+            },
             "failed_runs": sum(r.output.mode == "failed" for r in rs),
             "infeasible_cases_caught": _caught(rs),
             "mean_unverified_per_plan": (
@@ -183,6 +189,12 @@ def markdown_table(data: list[dict[str, Any]]) -> str:
         ),
         ("Cost per plan (USD)", lambda s: f"${s['mean_cost_usd']:.4f}"),
         ("Fallback rate", lambda s: _pct(s["fallback_rate"])),
+        (
+            "Fallbacks by stage",
+            lambda s: (
+                ", ".join(f"{k} {_pct(v)}" for k, v in s["fallback_rate_by_stage"].items()) or "-"
+            ),
+        ),
         ("Failed runs", lambda s: s["failed_runs"]),
     ]
     ran = [s for s in data if not s.get("skipped") and s["cases"]]
