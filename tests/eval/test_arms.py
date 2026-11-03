@@ -8,6 +8,7 @@ from eval.arms import (
     BASELINE_SCHEMA,
     NotBuilt,
     ReplayArm,
+    WaypointArm,
     arm_named,
     baseline_user_message,
     parse_baseline,
@@ -101,8 +102,8 @@ def test_replay_scores_saved_plans(tmp_path: Path) -> None:
 
 
 def test_arms_that_need_later_phases_say_so() -> None:
-    for name in ("baseline_rag", "waypoint"):
-        with pytest.raises(NotBuilt, match="Phase"):
-            arm_named(name).run(CASE)
+    with pytest.raises(NotBuilt, match="Phase"):
+        arm_named("baseline_rag").run(CASE)
+    assert isinstance(arm_named("waypoint"), WaypointArm)
     with pytest.raises(ValueError, match="unknown arm"):
         arm_named("oracle")

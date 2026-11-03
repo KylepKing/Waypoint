@@ -2,7 +2,7 @@
 
     baseline       one LLM call with the request and no tools (spec arm 1)
     baseline_rag   LLM with retrieval but no solver (spec arm 2; needs Phase 5)
-    waypoint       the full pipeline (spec arm 3; needs Phases 5-7)
+    waypoint       the full pipeline: the harness exactly as the worker runs it (spec arm 3)
     replay:<dir>   plans already written to <dir>/<case id>.json, from anywhere
 
 An arm turns a case into an ArmOutput: a plan in eval/plan.py's format, or a statement that the
@@ -11,7 +11,8 @@ request can't be met. Arms know nothing about scoring; the runner hands every pl
 
 import json
 import time as clock
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -32,6 +33,7 @@ class ArmOutput:
     cost_usd: float = 0.0
     tokens: int = 0
     reason: str | None = None  # why it's infeasible, or what failed
+    fallbacks: tuple[str, ...] = ()  # the waypoint arm's ladder stages that fell back
 
 
 class Arm(Protocol):
@@ -198,6 +200,126 @@ class ReplayArm:
         return ArmOutput(Plan.model_validate(raw), "full", 0.0)
 
 
+# --- waypoint: the full pipeline ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PipelineDeps:
+    """What the harness plans with. The real ones are built once per run; tests pass fakes."""
+
+    llm: Any  # backend.llm.gateway.ChatClient
+    repo: Any  # backend.retrieval.repository.PlaceRepository
+    ensure_travel_times: Callable[[Sequence[str]], object]
+
+
+@dataclass
+class WaypointArm:
+    """The full pipeline, exactly as the worker runs a trip: harness.orchestrator.plan_request,
+    with the same per-trip spend cap, time budget and circuit breakers. Told what every arm is
+    told (baseline_user_message). The plan carries place ids, so the checker never has to guess
+    a name; a basic-mode answer has no structured plan, so it scores as no plan."""
+
+    name: str = "waypoint"
+    deps: Callable[[], PipelineDeps] | None = None  # default: the real model, database and OSRM
+    _built: PipelineDeps | None = field(default=None, init=False, repr=False)
+
+    def run(self, case: EvalCase) -> ArmOutput:
+        from backend.config import get_settings
+        from backend.harness.orchestrator import plan_request
+
+        if self._built is None:
+            self._built = (self.deps or _real_pipeline_deps)()
+        deps, settings = self._built, get_settings()
+        started = clock.monotonic()
+        outcome = plan_request(
+            baseline_user_message(case),
+            deps.llm,
+            deps.repo,
+            deps.ensure_travel_times,
+            today=case.snapshot_date,
+            max_cost_usd=settings.llm_trip_budget_usd,
+            time_budget_seconds=settings.job_timeout_seconds * 0.9,
+        )
+        elapsed = clock.monotonic() - started
+
+        def output(plan: Plan | None, mode: Mode, reason: str | None = None) -> ArmOutput:
+            ledger = outcome.ledger
+            return ArmOutput(
+                plan,
+                mode,
+                elapsed,
+                ledger.cost_usd,
+                ledger.tokens,
+                reason,
+                tuple(outcome.fallbacks),
+            )
+
+        if outcome.status == "infeasible":
+            return output(
+                None,
+                "infeasible",
+                outcome.result.binding_constraint if outcome.result else "infeasible",
+            )
+        if outcome.status != "planned":
+            why = outcome.question or (outcome.events[-1][1] if outcome.events else None)
+            return output(None, "failed", f"{outcome.status}: {why}")
+        if outcome.mode == "basic":
+            return output(None, "basic", outcome.failure_reason)
+        return output(outcome_plan(outcome), outcome.mode)
+
+
+def outcome_plan(outcome: Any) -> Plan:
+    """A planned TripOutcome (harness.orchestrator) in the evaluation's plan format. Prices are
+    left unknown: the data has none, and the checker reports unknown costs as unverified."""
+    from backend.solvers.models import clock as clock_time
+
+    result, names = outcome.result, outcome.names
+    hotel = (
+        {"name": names[result.hotel_id], "place_id": result.hotel_id} if result.hotel_id else None
+    )
+    return Plan.model_validate(
+        {
+            "hotel": hotel,
+            "days": [
+                {
+                    "date": day.date,
+                    "stops": [
+                        {
+                            "name": names.get(s.place_id, s.place_id),
+                            "place_id": s.place_id,
+                            "arrival": clock_time(s.arrival),
+                            "departure": clock_time(s.departure),
+                        }
+                        for s in day.stops
+                    ],
+                }
+                for day in result.days
+            ],
+        }
+    )
+
+
+def _real_pipeline_deps() -> PipelineDeps:
+    import psycopg
+
+    from backend.breaker import CircuitBreaker
+    from backend.db.session import sync_database_url
+    from backend.llm.gateway import Gateway
+    from backend.pipeline.matrix import ensure_walking_times
+    from backend.retrieval.queries import local_embedder
+    from backend.retrieval.repository import PlaceRepository
+
+    # Lives as long as the run, like a worker's connection.
+    conn = psycopg.connect(sync_database_url())
+    breaker = CircuitBreaker.from_settings()
+
+    def ensure(ids: Sequence[str]) -> None:
+        ensure_walking_times(conn, ids, breaker)
+        conn.commit()
+
+    return PipelineDeps(Gateway(), PlaceRepository(conn, local_embedder()), ensure)
+
+
 # --- arms that need later phases ------------------------------------------------------------------
 
 
@@ -216,7 +338,7 @@ def arm_named(spec: str) -> Arm:
     if spec == "baseline_rag":
         return PendingArm("baseline_rag", "the retrieval layer (Phase 5)")
     if spec == "waypoint":
-        return PendingArm("waypoint", "the full pipeline (Phases 5-7)")
+        return WaypointArm()
     if spec.startswith("replay:"):
         directory = Path(spec.removeprefix("replay:"))
         return ReplayArm(directory, name=f"replay:{directory.name}")

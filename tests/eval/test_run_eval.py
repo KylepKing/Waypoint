@@ -104,6 +104,31 @@ def test_writes_results_summary_and_table(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))[0]["cases"] == 4
 
 
+@dataclass
+class LadderArm:
+    """Plans every case, reporting the given fallbacks for each."""
+
+    fallbacks: dict[str, tuple[str, ...]]
+    name: str = "ladder"
+
+    def run(self, c: EvalCase) -> ArmOutput:
+        fallbacks = self.fallbacks[c.id]
+        return ArmOutput(GOOD, "degraded" if fallbacks else "full", 1.0, fallbacks=fallbacks)
+
+
+def test_fallback_rate_by_stage(tmp_path: Path) -> None:
+    arm = LadderArm({"a": (), "b": ("agent",), "c": ("agent", "routing"), "d": ()})
+    summaries = run([arm], CASES, REFERENCE, progress=False)
+    data = summaries[0].as_json()
+    assert data["fallback_rate_by_stage"] == {"agent": 0.5, "routing": 0.25}
+    assert data["fallback_rate"] == 0.5
+    write(summaries, tmp_path)
+    table = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "| Fallbacks by stage | agent 50%, routing 25% |" in table
+    row = json.loads((tmp_path / "results.jsonl").read_text(encoding="utf-8").splitlines()[2])
+    assert row["fallbacks"] == ["agent", "routing"]
+
+
 def test_table_with_nothing_run() -> None:
     assert markdown_table([{"arm": "waypoint", "cases": 0, "skipped": "needs Phase 7"}]) == (
         "\n_waypoint: needs Phase 7_\n"
