@@ -96,9 +96,12 @@ def plan_once(trip_id: str, planner: Planner) -> None:
                 today=planner.today(),
                 max_cost_usd=min(planner.trip_budget_usd, left),
                 on_event=lambda stage, detail: store.record_event(db, trip_id, stage, detail),
+                # A little under the job's own timeout, so the harness degrades before it fires.
+                time_budget_seconds=planner.timeout_seconds * 0.9,
             )
         if outcome.status == "failed":
-            store.fail(db, trip_id, outcome.events[-1][1] if outcome.events else "planning failed")
+            reason = outcome.events[-1][1] if outcome.events else "planning failed"
+            store.fail(db, trip_id, reason, outcome.fallbacks)
         elif not store.save_outcome(db, trip_id, outcome):
             logger.warning("trip %s finished after it was marked failed; result dropped", trip_id)
 
@@ -128,15 +131,17 @@ def _fail(trip_id: str, reason: str, planner: Planner) -> None:
 @lru_cache
 def _planner() -> Planner:
     """The worker's real dependencies, built once per process: the embedding model loads once,
-    and the gateway's circuit breaker sees every job's failures."""
+    and the gateway's and OSRM's circuit breakers see every job's failures."""
+    from backend.breaker import CircuitBreaker
     from backend.pipeline.matrix import ensure_walking_times
     from backend.retrieval.queries import local_embedder
 
     settings = get_settings()
+    osrm_breaker = CircuitBreaker.from_settings()
 
     def osrm(conn: psycopg.Connection[Any]) -> Callable[[Sequence[str]], None]:
         def ensure(ids: Sequence[str]) -> None:
-            ensure_walking_times(conn, ids)
+            ensure_walking_times(conn, ids, osrm_breaker)
             conn.commit()
 
         return ensure

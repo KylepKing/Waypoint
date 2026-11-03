@@ -9,6 +9,7 @@ no-op rather than overwriting the recorded result.
 """
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import psycopg
@@ -50,15 +51,17 @@ def record_event(
     return None if row is None else int(row[0])
 
 
-def fail(conn: psycopg.Connection[Any], trip_id: str, reason: str) -> bool:
+def fail(
+    conn: psycopg.Connection[Any], trip_id: str, reason: str, fallbacks: Sequence[str] = ()
+) -> bool:
     """Record a running trip as failed, with a `failed` event. False if it wasn't running."""
     with conn.transaction():
         if record_event(conn, trip_id, "failed", reason) is None:
             return False
         conn.execute(
-            "UPDATE trips SET status = 'failed', failure_reason = %s, finished_at = now()"
-            " WHERE id = %s",
-            (reason, trip_id),
+            "UPDATE trips SET status = 'failed', failure_reason = %s, fallbacks = %s,"
+            " finished_at = now() WHERE id = %s",
+            (reason, json.dumps(list(fallbacks)), trip_id),
         )
     return True
 
@@ -71,7 +74,7 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
     with conn.transaction():
         updated = conn.execute(
             "UPDATE trips SET status = 'done', outcome = %(outcome)s, mode = %(mode)s,"
-            " failure_reason = %(failure_reason)s,"
+            " failure_reason = %(failure_reason)s, fallbacks = %(fallbacks)s,"
             " city_id = (SELECT id FROM cities WHERE slug = %(city)s),"
             " snapshot_date = (SELECT snapshot_date FROM cities WHERE slug = %(city)s),"
             " question = %(question)s, explanation = %(explanation)s,"
@@ -81,6 +84,7 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
                 "outcome": outcome.status,
                 "mode": outcome.mode,
                 "failure_reason": outcome.failure_reason,
+                "fallbacks": json.dumps(outcome.fallbacks),
                 "city": outcome.city,
                 "question": outcome.question,
                 "explanation": outcome.explanation,

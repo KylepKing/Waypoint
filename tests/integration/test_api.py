@@ -72,7 +72,7 @@ def planner(database_url: str) -> Planner:
         ensure_travel_times=straight_line_times,
         trip_budget_usd=1.0,
         monthly_budget_usd=100.0,
-        timeout_seconds=60.0,
+        timeout_seconds=300.0,
         today=lambda: date(2031, 6, 1),
     )
 

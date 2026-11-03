@@ -65,6 +65,7 @@ def test_a_must_include_place_closed_on_the_trip_is_planned_without(
         "planned without Old Harbour Museum (closed on every day of the trip)"
     ]
     assert ("solved", f"relaxed: {outcome.relaxed[0]}") in outcome.events
+    assert outcome.fallbacks == ["relaxed"]
     visited = {s.place_id for d in outcome.result.days for s in d.stops}
     assert city["Old Harbour Museum"] not in visited and city["Blue Note Cellar"] in visited
     assert explained_facts(llm)["relaxed_to_fit"] == outcome.relaxed

@@ -294,6 +294,9 @@ class Trip(Base):
     prompt_versions: Mapped[dict[str, str]] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb")
     )
+    # Not in the spec: each stage that fell back (harness.orchestrator.Fallback), for the
+    # fallback-rate metric (eval/fallback_rate.py).
+    fallbacks: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

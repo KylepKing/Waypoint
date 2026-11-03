@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     osrm_url: str = "http://osrm:5000"
     osrm_profile: Literal["foot", "bicycle", "car"] = "foot"
     osrm_max_table_size: int = Field(default=1000, gt=0)
+    # Per request. A slower answer counts as a failure for the breaker; the plan then uses
+    # estimated walking times instead.
+    osrm_timeout_seconds: float = Field(default=20, gt=0)
 
     # --- solver ---
     solver_time_limit_seconds: float = Field(default=10, gt=0)
@@ -85,6 +88,9 @@ class Settings(BaseSettings):
 
     # --- jobs (Phase 7) ---
     job_timeout_seconds: float = Field(default=300, gt=0)
+    # Kept back from the agent loop for the solve and the explanation, so a slow agent can't
+    # run the job out of time (the harness's per-stage time budget).
+    stage_reserve_seconds: float = Field(default=60, gt=0)
 
     # --- affiliates (Phase 9) ---
     stay22_aid: str | None = None

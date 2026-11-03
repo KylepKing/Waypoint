@@ -11,7 +11,18 @@ Each stage records an event; the harness, not the stages, decides what happens w
 - too few places to visit: one broad search (backend/harness/relax.py), then degraded
 - the plan is infeasible: relax the lowest-priority binding constraint and re-solve, reporting
   each step in the explanation; the plan stays full
+- OSRM is down (or its breaker open): walking times are estimated from straight-line distance,
+  the trip is degraded, and the explanation says the times are estimates
 - the explanation call fails: a plain template explanation, so the plan still goes out
+
+Per-stage time budget: given the job's `time_budget_seconds`, the agent loop gets what is left
+after holding back STAGE_RESERVE_SECONDS for the solve and the explanation (or is skipped for the
+deterministic retrieval when nothing is left), and the explanation call is skipped for the
+template when less than one LLM timeout remains. So a slow stage degrades the plan instead of the
+job timeout failing the trip.
+
+Every rung taken is recorded by stage in `fallbacks` (Fallback), for the fallback-rate metric
+(eval/fallback_rate.py).
 
 Basic mode (spec: degradation and fallback) is the last rung: one model call that writes a plain
 itinerary from the raw request, with no retrieval, solving or verification, under a notice that
@@ -25,6 +36,7 @@ Synchronous; backend/jobs runs it as a background job, streaming events through 
 """
 
 import json
+import time as clock
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -46,6 +58,17 @@ from backend.solvers.models import SolveResult
 
 Status = Literal["planned", "infeasible", "clarify", "unsupported_city", "failed"]
 Mode = Literal["full", "degraded", "basic"]
+# The stages that can fall back, one name per rung of the ladder.
+Fallback = Literal[
+    "agent",  # the agent loop failed, ran out of time or ended without a plan
+    "retrieval",  # too few places even after widening the search
+    "relaxed",  # an infeasible plan was relaxed until it fit
+    "routing",  # the greedy scheduler stood in for the routing solver
+    "travel_times",  # OSRM unavailable: estimated walking times
+    "database",  # the database failed after a plan existed
+    "explanation",  # template instead of the model's explanation
+    "basic",  # basic mode
+]
 
 # The spec's wording, verbatim. Code puts it above every basic itinerary; the model never writes it.
 BASIC_NOTICE = (
@@ -80,6 +103,7 @@ class TripOutcome:
     prompt_versions: dict[str, str] = field(default_factory=dict)
     loop: LoopResult | None = None
     relaxed: list[str] = field(default_factory=list)  # constraints given up to make the plan fit
+    fallbacks: list[Fallback] = field(default_factory=list)  # each stage that fell back, once
     # Called with each event as it happens, so a job can stream progress (Phase 7).
     on_event: Callable[[str, str], object] | None = field(default=None, repr=False)
 
@@ -88,8 +112,13 @@ class TripOutcome:
         if self.on_event is not None:
             self.on_event(stage, detail)
 
-    def degrade(self, reason: str) -> None:
+    def fall_back(self, stage: Fallback) -> None:
+        if stage not in self.fallbacks:
+            self.fallbacks.append(stage)
+
+    def degrade(self, reason: str, stage: Fallback) -> None:
         self.event("degraded", reason)
+        self.fall_back(stage)
         if self.mode == "full":
             self.mode = "degraded"
         self.failure_reason = self.failure_reason or reason
@@ -105,7 +134,10 @@ def plan_request(
     max_cost_usd: float = 1.0,
     chain_options: chain.ChainOptions = AGENT_CHAIN,
     on_event: Callable[[str, str], object] | None = None,
+    time_budget_seconds: float | None = None,
+    now: Callable[[], float] = clock.monotonic,
 ) -> TripOutcome:
+    budget = _Budget(None if time_budget_seconds is None else now() + time_budget_seconds, now)
     outcome = TripOutcome(request, ledger=Ledger(cap_usd=max_cost_usd), on_event=on_event)
     outcome.prompt_versions = {
         n: prompts.load(n).id for n in ("parse", "agent", "explain", "basic")
@@ -137,14 +169,14 @@ def plan_request(
         missing = _resolve_named_places(state, constraints)
         if missing:
             outcome.event("retrieved", f"couldn't find named places: {', '.join(missing)}")
-        _retrieve_and_solve(llm, outcome, state, request)
+        _retrieve_and_solve(llm, outcome, state, request, budget)
     except psycopg.Error as exc:
         return _basic(llm, outcome, f"database failed: {exc}", today)
     # A plan usually exists by now, so a database failure from here on only degrades it.
     try:
         _widen_and_relax(outcome, state)
     except psycopg.Error as exc:
-        outcome.degrade(f"database failed while improving the plan: {exc}")
+        outcome.degrade(f"database failed while improving the plan: {exc}", "database")
     if state.result is None:
         return _basic(llm, outcome, "no hotel found to plan around", today)
     assert state.solver_input is not None
@@ -152,14 +184,41 @@ def plan_request(
     outcome.names = state.names()
     outcome.reasons = state.solver_input.reasons
     if state.result.solver == "greedy":
-        outcome.degrade("the routing solver gave up; the greedy scheduler planned the days")
+        outcome.degrade(
+            "the routing solver gave up; the greedy scheduler planned the days", "routing"
+        )
+    if state.solver_input.travel_estimated:
+        outcome.degrade(
+            "the routing service is unavailable; walking times are estimated from distance",
+            "travel_times",
+        )
     outcome.status = "planned" if state.result.status in ("optimal", "feasible") else "infeasible"
     outcome.event("solved", f"{state.result.status} via {state.result.solver}")
 
     # 4. explain
-    outcome.explanation = _explain(llm, outcome, missing)
+    outcome.explanation = _explain(llm, outcome, missing, budget)
     outcome.event("rendered", f"{len(outcome.explanation)} characters")
     return outcome
+
+
+@dataclass(frozen=True)
+class _Budget:
+    """The trip's time budget, split between stages. No deadline means no budget."""
+
+    deadline: float | None
+    now: Callable[[], float]
+
+    def left(self) -> float:
+        return float("inf") if self.deadline is None else self.deadline - self.now()
+
+    def agent_seconds(self) -> float:
+        """The agent loop's wall clock: its own cap, or less to keep the reserve. 0: skip it."""
+        settings = get_settings()
+        spare = self.left() - settings.stage_reserve_seconds
+        return max(0.0, min(settings.agent_wall_clock_seconds, spare))
+
+    def room_for_a_call(self) -> bool:
+        return self.left() >= get_settings().llm_timeout_seconds
 
 
 def _resolve(
@@ -180,22 +239,33 @@ def _resolve(
 
 
 def _retrieve_and_solve(
-    llm: ChatClient, outcome: TripOutcome, state: TripState, request: str
+    llm: ChatClient, outcome: TripOutcome, state: TripState, request: str, budget: _Budget
 ) -> None:
-    """The agent loop, else a deterministic retrieval solved directly. Leaves state.result set."""
-    try:
-        outcome.loop = run_loop(
-            llm, outcome.ledger, state, _agent_messages(request, state.constraints)
-        )
-        outcome.event(
-            "retrieved",
-            f"agent loop: {outcome.loop.stop_reason}, {len(outcome.loop.tool_calls)} tool calls",
-        )
-    except (LLMUnavailable, BudgetExceeded) as exc:
-        outcome.degrade(f"agent loop failed: {exc}")
+    """The agent loop, else a deterministic retrieval solved directly. Leaves state.result set
+    unless there was nothing to solve with."""
+    agent_seconds = budget.agent_seconds()
+    if agent_seconds <= 0:
+        outcome.degrade("no time left for the agent loop", "agent")
+    else:
+        try:
+            outcome.loop = run_loop(
+                llm,
+                outcome.ledger,
+                state,
+                _agent_messages(request, state.constraints),
+                wall_clock_seconds=agent_seconds,
+                now=budget.now,
+            )
+            outcome.event(
+                "retrieved",
+                f"agent loop: {outcome.loop.stop_reason},"
+                f" {len(outcome.loop.tool_calls)} tool calls",
+            )
+        except (LLMUnavailable, BudgetExceeded) as exc:
+            outcome.degrade(f"agent loop failed: {exc}", "agent")
     if state.result is None:
         if outcome.mode == "full":
-            outcome.degrade("the agent loop ended without a plan")
+            outcome.degrade("the agent loop ended without a plan", "agent")
         outcome.event("degraded", "solving a deterministic retrieval instead")
         _fallback_retrieval(state, state.constraints)
         solve_itinerary(state, {})
@@ -211,16 +281,19 @@ def _widen_and_relax(outcome: TripOutcome, state: TripState) -> None:
         solve_itinerary(state, {})
         if relax.thin_pool(state):
             found = f"{relax.stop_count(state)} places to visit and {len(state.hotels)} hotels"
-            outcome.degrade(f"only {found} found, even searching widely")
+            outcome.degrade(f"only {found} found, even searching widely", "retrieval")
     outcome.relaxed = relax.relax_until_feasible(
         state, lambda step: outcome.event("solved", f"relaxed: {step}")
     )
+    if outcome.relaxed:
+        outcome.fall_back("relaxed")
 
 
 def _basic(llm: ChatClient, outcome: TripOutcome, reason: str, today: date) -> TripOutcome:
     """The last rung: one cheap-model call for a plain itinerary, under BASIC_NOTICE. If that call
     fails too, the outcome stays failed."""
     outcome.event("degraded", f"{reason}; writing a basic itinerary instead")
+    outcome.fall_back("basic")
     outcome.failure_reason = reason  # what made it basic outranks anything that only degraded it
     # Nothing matched to the database survives: basic places are never linked to real ones.
     outcome.city, outcome.result, outcome.names, outcome.reasons = None, None, {}, {}
@@ -331,10 +404,11 @@ def _fallback_retrieval(state: TripState, c: TripConstraints) -> None:
     )
 
 
-def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str]) -> str:
+def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: _Budget) -> str:
     assert outcome.result is not None and outcome.constraints is not None
     plan = summarize(outcome.result, outcome.names)
     scheduled = {s.place_id for d in outcome.result.days for s in d.stops}
+    estimated = "travel_times" in outcome.fallbacks
     facts = {
         "request": outcome.request,
         "plan": plan,
@@ -343,28 +417,40 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str]) -> str:
         },
         "named_places_not_found": missing,
         "relaxed_to_fit": outcome.relaxed,
+        "walking_times": "estimated" if estimated else "real",
         "prices_known": False,
     }
-    try:
-        result = llm.chat(
-            model=get_settings().llm_model_primary,
-            messages=[
-                {"role": "system", "content": prompts.load("explain").render()},
-                {"role": "user", "content": json.dumps(facts)},
-            ],
-            purpose="explain",
-            ledger=outcome.ledger,
-            max_tokens=700,
-        )
-        if result.content:
-            return result.content.strip()
-    except (LLMUnavailable, BudgetExceeded) as exc:
-        outcome.event("degraded", f"explanation failed: {exc}")
+    if not budget.room_for_a_call():
+        outcome.event("degraded", f"explanation skipped: {budget.left():.0f}s left")
+        outcome.fall_back("explanation")
+    else:
+        try:
+            result = llm.chat(
+                model=get_settings().llm_model_primary,
+                messages=[
+                    {"role": "system", "content": prompts.load("explain").render()},
+                    {"role": "user", "content": json.dumps(facts)},
+                ],
+                purpose="explain",
+                ledger=outcome.ledger,
+                max_tokens=700,
+            )
+            if result.content:
+                return result.content.strip()
+        except (LLMUnavailable, BudgetExceeded) as exc:
+            outcome.event("degraded", f"explanation failed: {exc}")
+        outcome.fall_back("explanation")
     given_up = "".join(f" To make it fit, we {step}." for step in outcome.relaxed)
     if outcome.result.status in ("optimal", "feasible"):
+        walking = (
+            "the walking times between them are rough estimates, as the routing service was"
+            " unavailable"
+            if estimated
+            else "the walking times between them are real"
+        )
         return (
             f"Your {outcome.constraints.nights}-night plan is ready: every stop fits its opening "
-            "hours and the walking times between them are real. Prices for the stops are "
+            f"hours and {walking}. Prices for the stops are "
             f"unknown, so the budget covers the hotel only.{given_up}"
         )
     return f"No plan fits as asked: {outcome.result.binding_constraint}.{given_up}"
