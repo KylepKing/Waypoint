@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import psycopg
 
+from backend.breaker import CircuitBreaker
 from backend.config import get_settings
 from backend.db.session import sync_database_url
 from backend.pipeline.cities import CITIES
@@ -26,6 +27,10 @@ from backend.pipeline.cities import CITIES
 logger = logging.getLogger(__name__)
 
 Point = tuple[float, float]  # lon, lat: OSRM's order
+
+
+class OsrmUnavailable(RuntimeError):
+    """OSRM failed or timed out, or is being skipped while its circuit breaker is open."""
 
 
 def tiles(n: int, max_coordinates: int) -> list[tuple[range, range]]:
@@ -57,7 +62,7 @@ def fetch_durations(client: httpx.Client, points: Sequence[Point]) -> list[list[
         response.raise_for_status()
         body = response.json()
         if body.get("code") != "Ok":
-            raise RuntimeError(f"OSRM table failed: {body.get('code')} {body.get('message')}")
+            raise OsrmUnavailable(f"OSRM table failed: {body.get('code')} {body.get('message')}")
         for a, i in enumerate(sources):
             for b, j in enumerate(destinations):
                 matrix[i][j] = body["durations"][a][b]
@@ -65,11 +70,14 @@ def fetch_durations(client: httpx.Client, points: Sequence[Point]) -> list[list[
 
 
 def ensure_walking_times(
-    conn: psycopg.Connection[Any], place_ids: Sequence[uuid.UUID | str]
+    conn: psycopg.Connection[Any],
+    place_ids: Sequence[uuid.UUID | str],
+    breaker: CircuitBreaker | None = None,
 ) -> int:
     """Store walking times between every pair of these places. Returns the number of pairs added.
 
-    Ids may be UUIDs or their strings. Ids with no matching place are ignored."""
+    Ids may be UUIDs or their strings. Ids with no matching place are ignored. Raises
+    OsrmUnavailable when OSRM fails, and at once while `breaker` (if given) is open."""
     ids = list(dict.fromkeys(uuid.UUID(str(pid)) for pid in place_ids))
     if len(ids) < 2:
         return 0
@@ -91,9 +99,7 @@ def ensure_walking_times(
         if len(ids) < 2:
             return 0
 
-        settings = get_settings()
-        with httpx.Client(base_url=settings.osrm_url, timeout=60) as client:
-            durations = fetch_durations(client, [located[pid] for pid in ids])
+        durations = _fetch(breaker, [located[pid] for pid in ids])
 
         pairs = [
             (ids[i], ids[j], round(seconds))
@@ -111,6 +117,24 @@ def ensure_walking_times(
     if unroutable:
         logger.warning("%d pairs have no walking route", unroutable)
     return len(pairs)
+
+
+def _fetch(breaker: CircuitBreaker | None, points: list[Point]) -> list[list[float | None]]:
+    if breaker is not None and not breaker.allow():
+        raise OsrmUnavailable("OSRM failing; skipped while its circuit breaker is open")
+    settings = get_settings()
+    try:
+        with httpx.Client(base_url=settings.osrm_url, timeout=settings.osrm_timeout_seconds) as c:
+            durations = fetch_durations(c, points)
+    except (httpx.HTTPError, OsrmUnavailable) as exc:
+        if breaker is not None:
+            breaker.failed()
+        if isinstance(exc, OsrmUnavailable):
+            raise
+        raise OsrmUnavailable(f"OSRM request failed: {type(exc).__name__}: {exc}") from exc
+    if breaker is not None:
+        breaker.succeeded()
+    return durations
 
 
 def main(argv: list[str] | None = None) -> None:

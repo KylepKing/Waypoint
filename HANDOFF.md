@@ -221,8 +221,14 @@ Suggested split (one PR each):
     goes to the explanation (`relaxed_to_fit`, explain@v3); the mode stays full. Too few places
     (fewer than trip days, or no hotel) → one broad search, then degraded (or basic with no hotel
     at all). `search_places` doubles a nearby radius once when it finds too little.
-  - **7c-3** Circuit breakers for the other dependencies (OSRM, later verification); per-stage
-    timeouts; fallback-rate-by-stage metric.
+  - **7c-3 (done in its PR)** `backend/breaker.py` is the one circuit breaker, used by the LLM
+    gateway and now OSRM (one per worker process). OSRM down or its breaker open → straight-line
+    walking estimates held in memory (never stored), trip degraded, explanation says they're
+    estimates (explain@v4). Per-stage time budget from the job timeout: the agent loop gets what
+    is left after `STAGE_RESERVE_SECONDS` (or is skipped), the explanation call is skipped with
+    under one LLM timeout left. Each fallback is saved by stage in `trips.fallbacks` (migration
+    0005, also on `GET /trips/{id}`); `python -m eval.fallback_rate` reports the rate by stage.
+    Verification gets its breaker when Phase 8 adds the provider.
 - Then wire the `waypoint` eval arm (`eval/arms.py` PendingArm) to the harness.
 
 The spec's Phase 7 text and the endpoints table are in

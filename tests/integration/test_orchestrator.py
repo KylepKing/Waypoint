@@ -76,7 +76,7 @@ def test_request_to_explained_itinerary(
     assert outcome.prompt_versions == {
         "parse": "parse@v1",
         "agent": "agent@v1",
-        "explain": "explain@v3",
+        "explain": "explain@v4",
         "basic": "basic@v1",
     }
     # 6 calls, each charged $0.01 by the fake
@@ -108,6 +108,7 @@ def test_agent_failure_falls_back_to_a_deterministic_plan(
     outcome = plan(conn, llm)
     assert outcome.status == "planned" and outcome.mode == "degraded"
     assert outcome.failure_reason == "agent loop failed: provider down"
+    assert outcome.fallbacks == ["agent"]
     assert any(stage == "degraded" for stage, _ in outcome.events)
     assert city["Blue Note Cellar"] in {s.place_id for d in outcome.result.days for s in d.stops}
 
@@ -126,6 +127,7 @@ def test_model_down_at_parse_gives_a_basic_itinerary(
     outcome = plan(conn, llm)
     assert (outcome.status, outcome.mode) == ("planned", "basic")
     assert outcome.failure_reason == "parse failed: provider down"
+    assert outcome.fallbacks == ["basic"]
     assert outcome.explanation == f"{BASIC_NOTICE}\n\n{BASIC_PLAN}"
     assert outcome.result is None and outcome.city is None
     # one call, on the cheap model, sent the raw request and nothing retrieved

@@ -49,7 +49,7 @@ def planner(conn: psycopg.Connection[Any], llm: FakeLLM, **overrides: Any) -> Pl
         "ensure_travel_times": straight_line_times,
         "trip_budget_usd": 1.0,
         "monthly_budget_usd": 100.0,
-        "timeout_seconds": 30.0,
+        "timeout_seconds": 300.0,
         "today": lambda: date(2031, 6, 1),
     }
     return Planner(**{**settings, **overrides})
@@ -58,7 +58,8 @@ def planner(conn: psycopg.Connection[Any], llm: FakeLLM, **overrides: Any) -> Pl
 def trip(conn: psycopg.Connection[Any], trip_id: str) -> dict[str, Any]:
     cur = conn.execute(
         "SELECT status, outcome, mode, failure_reason, question, explanation, attempts,"
-        " city_id IS NOT NULL AS has_city, prompt_versions, finished_at IS NOT NULL AS finished"
+        " city_id IS NOT NULL AS has_city, prompt_versions, fallbacks,"
+        " finished_at IS NOT NULL AS finished"
         " FROM trips WHERE id = %s",
         (trip_id,),
     )
@@ -93,7 +94,7 @@ async def test_queued_trip_to_saved_plan(
     assert (saved["status"], saved["outcome"], saved["mode"]) == ("done", "planned", "full")
     assert saved["has_city"] and saved["finished"] and saved["attempts"] == 1
     assert saved["explanation"] == "Two days of jazz and history."
-    assert saved["prompt_versions"]["explain"] == "explain@v3"
+    assert saved["prompt_versions"]["explain"] == "explain@v4"
     assert events(conn, trip_id) == [
         (1, "parsed"),
         (2, "retrieved"),
@@ -145,6 +146,7 @@ async def test_model_down_from_the_start_gives_a_basic_itinerary(
     saved = trip(conn, trip_id)
     assert (saved["status"], saved["outcome"], saved["mode"]) == ("done", "planned", "basic")
     assert saved["failure_reason"] == "parse failed: provider down"
+    assert saved["fallbacks"] == ["basic"]
     assert saved["explanation"] == f"{BASIC_NOTICE}\n\nDay 1: the harbour."
     assert not saved["has_city"]
     days = conn.execute("SELECT count(*) FROM trip_days WHERE trip_id = %s", (trip_id,)).fetchone()
@@ -209,6 +211,7 @@ async def test_what_is_left_of_the_month_caps_the_trip(
     saved = trip(conn, trip_id)
     assert (saved["status"], saved["outcome"], saved["mode"]) == ("done", "planned", "degraded")
     assert saved["failure_reason"].startswith("agent loop failed: spent $0.0300")
+    assert saved["fallbacks"] == ["agent", "explanation"]  # no money left to explain it either
     assert spend(conn, trip_id) == pytest.approx((3, 0.03))
 
 

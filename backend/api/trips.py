@@ -130,6 +130,7 @@ async def get_trip(trip_id: uuid.UUID, session: Session) -> TripView:
         outcome=trip.outcome,
         mode=trip.mode,
         failure_reason=trip.failure_reason,
+        fallbacks=trip.fallbacks,
         question=trip.question,
         explanation=trip.explanation,
         binding_constraint=trip.binding_constraint,

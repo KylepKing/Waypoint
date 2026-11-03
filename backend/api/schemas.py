@@ -80,6 +80,7 @@ class TripView(BaseModel):
     outcome: Literal["planned", "infeasible", "clarify", "unsupported_city"] | None
     mode: Literal["full", "degraded", "basic"]
     failure_reason: str | None
+    fallbacks: list[str]  # each stage that fell back: agent, routing, travel_times, basic, ...
     question: str | None
     explanation: str | None  # in basic mode, the notice and the whole (unverified) itinerary
     binding_constraint: str | None

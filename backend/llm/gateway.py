@@ -21,6 +21,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from backend.breaker import CircuitBreaker as CircuitBreaker  # re-exported for callers
 from backend.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -277,33 +278,6 @@ class Ledger:
             raise BudgetExceeded(f"spent ${self.cost_usd:.4f} of the ${self.cap_usd:.2f} cap")
 
 
-class CircuitBreaker:
-    """Opens after `threshold` consecutive failures and fails fast for `reset_seconds`, so a dead
-    provider is skipped at once instead of timing out on every request (spec: degradation)."""
-
-    def __init__(
-        self, threshold: int, reset_seconds: float, clock: Callable[[], float] = time.monotonic
-    ):
-        self.threshold, self.reset_seconds, self._clock = threshold, reset_seconds, clock
-        self.failures = 0
-        self.opened_at: float | None = None
-
-    def before_call(self) -> None:
-        if self.opened_at is None:
-            return
-        if self._clock() - self.opened_at < self.reset_seconds:
-            raise CircuitOpen(f"LLM provider failing; retrying after {self.reset_seconds:.0f}s")
-        self.opened_at = None  # half-open: let one call through
-
-    def succeeded(self) -> None:
-        self.failures, self.opened_at = 0, None
-
-    def failed(self) -> None:
-        self.failures += 1
-        if self.failures >= self.threshold:
-            self.opened_at = self._clock()
-
-
 class ChatClient(Protocol):
     def chat(
         self,
@@ -334,9 +308,7 @@ class Gateway:
             headers=_headers(),
             timeout=settings.llm_timeout_seconds,
         )
-        self.breaker = breaker or CircuitBreaker(
-            settings.circuit_breaker_threshold, settings.circuit_breaker_reset_seconds
-        )
+        self.breaker = breaker or CircuitBreaker.from_settings()
         self._sleep = sleep
 
     def chat(
@@ -352,7 +324,10 @@ class Gateway:
         reasoning_effort: str | None = None,
     ) -> ChatResult:
         ledger.check()
-        self.breaker.before_call()
+        if not self.breaker.allow():
+            raise CircuitOpen(
+                f"LLM provider failing; retrying after {self.breaker.reset_seconds:.0f}s"
+            )
         settings = get_settings()
         body: dict[str, Any] = {
             "model": model,

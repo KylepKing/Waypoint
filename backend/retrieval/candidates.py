@@ -10,10 +10,12 @@ Known gap: OSM rarely has prices, so an unknown price counts as 0 and the budget
 hotel and the prices that are known. The checker reports unknown costs as unverified.
 """
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, time
 
+from backend.pipeline.matrix import OsrmUnavailable
 from backend.pipeline.parse_hours import effective_spans
 from backend.retrieval.queries import PlaceHit
 from backend.retrieval.repository import PlaceRepository
@@ -31,6 +33,10 @@ from backend.solvers.models import (
 
 NEUTRAL_VALUE = 50
 MEAL_CATEGORIES = frozenset({"restaurant"})
+# Estimated walking times when OSRM is down: straight-line distance stretched for street layouts,
+# at an unhurried walking pace. Held in memory for the one plan, never stored as real times.
+DETOUR_FACTOR = 1.3
+WALK_METRES_PER_MINUTE = 80
 
 
 @dataclass(frozen=True)
@@ -63,6 +69,7 @@ class SolverInput:
     hotels: list[Hotel]
     matrix: TravelMatrix
     reasons: dict[str, tuple[str, ...]]  # place id -> why it was retrieved, for the explanation
+    travel_estimated: bool = False  # OSRM was unavailable: missing pairs are straight-line guesses
 
 
 EnsureTravelTimes = Callable[[Sequence[str]], object]
@@ -80,10 +87,15 @@ def build(
 
     `ensure_travel_times(ids)` makes sure every pair among the ids has a stored travel time (the
     pipeline's OSRM-backed matrix builder in production); it runs once, for stops and hotels
-    together, before the matrix is read."""
+    together, before the matrix is read. If it raises OsrmUnavailable, the pairs it couldn't
+    store are estimated from straight-line distance and the input says so (`travel_estimated`)."""
     stops = [h for h in stops if h.category != "hotel"]
     ids = list(dict.fromkeys([h.id for h in stops] + [h.id for h in hotels]))
-    ensure_travel_times(ids)
+    try:
+        ensure_travel_times(ids)
+        estimated = False
+    except OsrmUnavailable:
+        estimated = True
     hours = repo.hours([h.id for h in stops])
     values = _values(stops)
 
@@ -114,13 +126,35 @@ def build(
                 meal=hit.category in MEAL_CATEGORIES,
             )
         )
+    seconds = repo.travel_seconds(ids, mode)
+    if estimated:  # stored (real) times still win where there are any
+        seconds = {**estimate_walking_seconds([*stops, *hotels]), **seconds}
     return SolverInput(
         trip=request.trip_spec(),
         candidates=candidates,
         hotels=[Hotel(h.id, h.name, Location(h.lat, h.lon), h.price_cents or 0) for h in hotels],
-        matrix=TravelMatrix(repo.travel_seconds(ids, mode)),
+        matrix=TravelMatrix(seconds),
         reasons={h.id: h.reasons for h in [*stops, *hotels]},
+        travel_estimated=estimated,
     )
+
+
+def estimate_walking_seconds(places: Sequence[PlaceHit]) -> dict[tuple[str, str], int]:
+    """Every ordered pair's walking time, guessed from straight-line distance."""
+    out = {}
+    for a in places:
+        for b in places:
+            if a.id != b.id:
+                metres = _metres(a.lat, a.lon, b.lat, b.lon) * DETOUR_FACTOR
+                out[(a.id, b.id)] = round(metres / WALK_METRES_PER_MINUTE * 60)
+    return out
+
+
+def _metres(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * 6_371_000 * math.asin(math.sqrt(h))
 
 
 def _values(hits: Sequence[PlaceHit]) -> dict[str, int]:
