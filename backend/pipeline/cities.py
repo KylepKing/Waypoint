@@ -16,6 +16,12 @@ class CityDefinition:
     # Public holidays for `PH` in opening_hours: the holidays package's country and subdivision.
     holiday_subdivision: str | None
 
+    @property
+    def routing_graph(self) -> str:
+        """The OSRM walking graph built from this city's extract (docker/osrm/prepare.sh). Cities
+        cut from the same extract share it."""
+        return self.extract.removesuffix(".osm.pbf")
+
 
 CITIES = {
     "new-orleans": CityDefinition(

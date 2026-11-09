@@ -92,7 +92,8 @@ services:
     ports:
       - "127.0.0.1:5000:5000"
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null 'http://127.0.0.1:5000/nearest/v1/foot/-90.07,29.95' || exit 1"]
+      # /nearest snaps any point to the graph's closest road, so this works whatever region it holds.
+      test: ["CMD-SHELL", "wget -q -O /dev/null 'http://127.0.0.1:5000/nearest/v1/foot/0,0' || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 30

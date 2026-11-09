@@ -13,7 +13,7 @@ so larger sets are split into tiles of sources x destinations that each fit unde
 import argparse
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -69,62 +69,102 @@ def fetch_durations(client: httpx.Client, points: Sequence[Point]) -> list[list[
     return matrix
 
 
+def router_url(graph: str | None) -> str | None:
+    """The OSRM base URL that serves this walking graph, or None if no router does."""
+    if graph is None:
+        return None
+    settings = get_settings()
+    if graph in settings.osrm_routers:
+        return settings.osrm_routers[graph]
+    return settings.osrm_url if graph == settings.osrm_graph else None
+
+
 def ensure_walking_times(
     conn: psycopg.Connection[Any],
     place_ids: Sequence[uuid.UUID | str],
-    breaker: CircuitBreaker | None = None,
+    breakers: Mapping[str, CircuitBreaker] | None = None,
 ) -> int:
-    """Store walking times between every pair of these places. Returns the number of pairs added.
+    """Store walking times between every pair of these places that share a walking graph (their
+    cities' routing_graph). Returns the number of pairs added.
 
-    Ids may be UUIDs or their strings. Ids with no matching place are ignored. Raises
-    OsrmUnavailable when OSRM fails, and at once while `breaker` (if given) is open."""
+    Each graph's places go to the router for that graph only; pairs across graphs (different
+    regions, as a multi-city trip would have) are not walks and are left out. Ids may be UUIDs or
+    their strings; ids with no matching place are ignored. After storing what it could, raises
+    OsrmUnavailable if a graph has no router, its router failed, or its breaker (`breakers`,
+    keyed by graph) is open."""
     ids = list(dict.fromkeys(uuid.UUID(str(pid)) for pid in place_ids))
     if len(ids) < 2:
         return 0
+    added, problems = 0, []
     with conn.cursor() as cur:
-        have = cur.execute(
-            "SELECT count(*) FROM travel_times WHERE mode = 'walk'"
-            " AND origin_id = ANY(%(ids)s) AND dest_id = ANY(%(ids)s)",
-            {"ids": ids},
-        ).fetchone()
-        if have is not None and have[0] == len(ids) * (len(ids) - 1):
-            return 0
         rows = cur.execute(
-            "SELECT id, ST_X(location::geometry), ST_Y(location::geometry) FROM places"
-            " WHERE id = ANY(%s)",
+            "SELECT p.id, ST_X(p.location::geometry), ST_Y(p.location::geometry), c.routing_graph,"
+            " c.slug FROM places p JOIN cities c ON c.id = p.city_id WHERE p.id = ANY(%s)",
             (ids,),
         ).fetchall()
-        located = {pid: (lon, lat) for pid, lon, lat in rows}
-        ids = [pid for pid in ids if pid in located]
-        if len(ids) < 2:
-            return 0
+        order = {pid: i for i, pid in enumerate(ids)}
+        groups: dict[str | None, list[tuple[uuid.UUID, Point, str]]] = {}
+        for pid, lon, lat, graph, slug in sorted(rows, key=lambda r: order[r[0]]):
+            groups.setdefault(graph, []).append((pid, (lon, lat), slug))
+        for graph, members in groups.items():
+            if len(members) < 2 or _all_stored(cur, [pid for pid, _, _ in members]):
+                continue
+            url = router_url(graph)
+            if url is None:
+                cities = ", ".join(sorted({slug for _, _, slug in members}))
+                problems.append(f"no walking router for {graph or 'no graph'} ({cities})")
+                continue
+            assert graph is not None  # router_url found a router for it
+            breaker = None if breakers is None else breakers[graph]
+            try:
+                durations = _fetch(url, breaker, [point for _, point, _ in members])
+            except OsrmUnavailable as exc:
+                problems.append(str(exc))
+                continue
+            added += _store(cur, [pid for pid, _, _ in members], durations)
+    if problems:
+        raise OsrmUnavailable("; ".join(problems))
+    return added
 
-        durations = _fetch(breaker, [located[pid] for pid in ids])
 
-        pairs = [
-            (ids[i], ids[j], round(seconds))
-            for i, row in enumerate(durations)
-            for j, seconds in enumerate(row)
-            if i != j and seconds is not None
-        ]
-        cur.executemany(
-            "INSERT INTO travel_times (origin_id, dest_id, mode, seconds)"
-            " VALUES (%s, %s, 'walk', %s)"
-            " ON CONFLICT (origin_id, dest_id, mode) DO UPDATE SET seconds = EXCLUDED.seconds",
-            pairs,
-        )
+def _all_stored(cur: psycopg.Cursor[Any], ids: list[uuid.UUID]) -> bool:
+    have = cur.execute(
+        "SELECT count(*) FROM travel_times WHERE mode = 'walk'"
+        " AND origin_id = ANY(%(ids)s) AND dest_id = ANY(%(ids)s)",
+        {"ids": ids},
+    ).fetchone()
+    return have is not None and have[0] == len(ids) * (len(ids) - 1)
+
+
+def _store(
+    cur: psycopg.Cursor[Any], ids: list[uuid.UUID], durations: list[list[float | None]]
+) -> int:
+    pairs = [
+        (ids[i], ids[j], round(seconds))
+        for i, row in enumerate(durations)
+        for j, seconds in enumerate(row)
+        if i != j and seconds is not None
+    ]
+    cur.executemany(
+        "INSERT INTO travel_times (origin_id, dest_id, mode, seconds)"
+        " VALUES (%s, %s, 'walk', %s)"
+        " ON CONFLICT (origin_id, dest_id, mode) DO UPDATE SET seconds = EXCLUDED.seconds",
+        pairs,
+    )
     unroutable = len(ids) * (len(ids) - 1) - len(pairs)
     if unroutable:
         logger.warning("%d pairs have no walking route", unroutable)
     return len(pairs)
 
 
-def _fetch(breaker: CircuitBreaker | None, points: list[Point]) -> list[list[float | None]]:
+def _fetch(
+    url: str, breaker: CircuitBreaker | None, points: list[Point]
+) -> list[list[float | None]]:
     if breaker is not None and not breaker.allow():
         raise OsrmUnavailable("OSRM failing; skipped while its circuit breaker is open")
     settings = get_settings()
     try:
-        with httpx.Client(base_url=settings.osrm_url, timeout=settings.osrm_timeout_seconds) as c:
+        with httpx.Client(base_url=url, timeout=settings.osrm_timeout_seconds) as c:
             durations = fetch_durations(c, points)
     except (httpx.HTTPError, OsrmUnavailable) as exc:
         if breaker is not None:

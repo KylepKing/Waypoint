@@ -65,12 +65,15 @@ class City(Base):
     __tablename__ = "cities"
 
     id: Mapped[uuid.UUID] = uuid_pk()
-    # Not in the spec: a stable key for DEFAULT_CITY and CLI arguments.
+    # Not in the spec: a stable key for CLI arguments and the city registry.
     slug: Mapped[str] = mapped_column(Text, unique=True)
     name: Mapped[str] = mapped_column(Text)
     country: Mapped[str] = mapped_column(Text)
-    timezone: Mapped[str] = mapped_column(Text)  # IANA, e.g. 'America/Chicago'
+    timezone: Mapped[str] = mapped_column(Text)  # IANA, e.g. 'Europe/Lisbon'
     snapshot_date: Mapped[date] = mapped_column(Date)
+    # Not in the spec: the OSRM walking graph that covers the city (an extract's name), so its
+    # places are routed by the right router. None: no graph, so walking times are estimated.
+    routing_graph: Mapped[str | None] = mapped_column(Text)
     bbox: Mapped[Any | None] = mapped_column(Geography("POLYGON", srid=4326, spatial_index=False))
 
 

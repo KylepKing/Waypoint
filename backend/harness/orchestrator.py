@@ -82,7 +82,6 @@ AGENT_CHAIN = chain.ChainOptions(
 )
 MEANING_MIN = 0.6
 MEANING_MARGIN = 0.1
-FOOD_WORDS = ("food", "eat", "restaurant", "cuisine", "dining", "creole", "cajun", "seafood")
 
 
 @dataclass
@@ -384,7 +383,9 @@ def _fallback_retrieval(state: TripState, c: TripConstraints) -> None:
                 )
             )
         )
-    food = next((i for i in c.interests if any(w in i.lower() for w in FOOD_WORDS)), "local food")
+    # Restaurants ranked by every interest, so a cuisine the traveler named (in whatever words)
+    # leads, with no list of regional dishes to keep up to date.
+    food = ", ".join([*c.interests, "local food"])
     state.add(
         state.repo.search(
             PlaceQuery(city=state.city, text=food, categories=("restaurant",), limit=3 * c.nights)

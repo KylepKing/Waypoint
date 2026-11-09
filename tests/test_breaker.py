@@ -49,13 +49,26 @@ def test_osrm_failures_open_its_breaker_and_then_fail_fast(
 ) -> None:
     breaker = CircuitBreaker(threshold=2, reset_seconds=60)
     points = [(20.0, 10.0), (20.001, 10.0)]
+    dead = get_settings().osrm_url
     for _ in range(2):
         with pytest.raises(OsrmUnavailable, match="OSRM request failed: ConnectError"):
-            matrix._fetch(breaker, points)
+            matrix._fetch(dead, breaker, points)
 
     def must_not_run(*args: object) -> None:
         raise AssertionError("OSRM was called while its breaker was open")
 
     monkeypatch.setattr(matrix, "fetch_durations", must_not_run)
     with pytest.raises(OsrmUnavailable, match="breaker is open"):
-        matrix._fetch(breaker, points)
+        matrix._fetch(dead, breaker, points)
+
+
+@pytest.mark.usefixtures("dead_osrm")
+def test_each_graph_goes_to_its_own_router(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OSRM_GRAPH", "riverland-latest")
+    monkeypatch.setenv("OSRM_ROUTERS", '{"hillcountry-latest": "http://osrm-hills:5000"}')
+    get_settings.cache_clear()
+    assert matrix.router_url("riverland-latest") == "http://127.0.0.1:9"
+    assert matrix.router_url("hillcountry-latest") == "http://osrm-hills:5000"
+    # A graph nobody serves has no router: never OSRM_URL, whose roads would be the wrong ones.
+    assert matrix.router_url("islands-latest") is None
+    assert matrix.router_url(None) is None

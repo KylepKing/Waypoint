@@ -300,6 +300,8 @@ def outcome_plan(outcome: Any) -> Plan:
 
 
 def _real_pipeline_deps() -> PipelineDeps:
+    from collections import defaultdict
+
     import psycopg
 
     from backend.breaker import CircuitBreaker
@@ -311,11 +313,14 @@ def _real_pipeline_deps() -> PipelineDeps:
 
     # Lives as long as the run, like a worker's connection.
     conn = psycopg.connect(sync_database_url())
-    breaker = CircuitBreaker.from_settings()
+    # one per router (walking graph)
+    breakers: defaultdict[str, CircuitBreaker] = defaultdict(CircuitBreaker.from_settings)
 
     def ensure(ids: Sequence[str]) -> None:
-        ensure_walking_times(conn, ids, breaker)
-        conn.commit()
+        try:
+            ensure_walking_times(conn, ids, breakers)
+        finally:
+            conn.commit()
 
     return PipelineDeps(Gateway(), PlaceRepository(conn, local_embedder()), ensure)
 

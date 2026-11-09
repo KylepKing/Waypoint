@@ -194,11 +194,12 @@ def load(
     with conn.cursor() as cur:
         city_id = cur.execute(
             """
-            INSERT INTO cities (slug, name, country, timezone, snapshot_date, bbox)
-            VALUES (%s, %s, %s, %s, %s, ST_GeogFromWKB(%s))
+            INSERT INTO cities (slug, name, country, timezone, snapshot_date, bbox, routing_graph)
+            VALUES (%s, %s, %s, %s, %s, ST_GeogFromWKB(%s), %s)
             ON CONFLICT (slug) DO UPDATE SET
               name = EXCLUDED.name, country = EXCLUDED.country, timezone = EXCLUDED.timezone,
-              snapshot_date = EXCLUDED.snapshot_date, bbox = EXCLUDED.bbox
+              snapshot_date = EXCLUDED.snapshot_date, bbox = EXCLUDED.bbox,
+              routing_graph = EXCLUDED.routing_graph
             RETURNING id
             """,
             (
@@ -208,6 +209,7 @@ def load(
                 city.timezone,
                 snapshot,
                 shapely.box(*boundary.bounds).wkb,
+                city.routing_graph,
             ),
         ).fetchone()[0]  # type: ignore[index]
 
