@@ -50,10 +50,6 @@ class Settings(BaseSettings):
     embedding_query_prefix: str = "Represent this sentence for searching relevant passages:"
     embedding_cache_enabled: bool = True
 
-    # --- city (decision 3) ---
-    default_city: str = "new-orleans"
-    default_city_timezone: str = "America/Chicago"
-
     # --- verification (Phase 8) ---
     verification_enabled: bool = True
     verification_provider: Literal["places", "web", "noop"] = "places"
@@ -70,6 +66,12 @@ class Settings(BaseSettings):
 
     # --- OSRM ---
     osrm_url: str = "http://osrm:5000"
+    # The walking graph OSRM_URL serves (an extract's name, as docker/osrm/prepare.sh built it).
+    # Places are only routed by the router for their city's graph (cities.routing_graph): OSRM
+    # snaps any coordinate to its own roads, so the wrong graph gives wrong times, not an error.
+    osrm_graph: str | None = None
+    # More routers, for cities in other regions: {"graph name": "base URL"}, as JSON in .env.
+    osrm_routers: dict[str, str] = {}
     osrm_profile: Literal["foot", "bicycle", "car"] = "foot"
     osrm_max_table_size: int = Field(default=1000, gt=0)
     # Per request. A slower answer counts as a failure for the breaker; the plan then uses

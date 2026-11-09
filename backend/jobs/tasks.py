@@ -132,17 +132,22 @@ def _fail(trip_id: str, reason: str, planner: Planner) -> None:
 def _planner() -> Planner:
     """The worker's real dependencies, built once per process: the embedding model loads once,
     and the gateway's and OSRM's circuit breakers see every job's failures."""
+    from collections import defaultdict
+
     from backend.breaker import CircuitBreaker
     from backend.pipeline.matrix import ensure_walking_times
     from backend.retrieval.queries import local_embedder
 
     settings = get_settings()
-    osrm_breaker = CircuitBreaker.from_settings()
+    # one per router (walking graph)
+    osrm_breakers: defaultdict[str, CircuitBreaker] = defaultdict(CircuitBreaker.from_settings)
 
     def osrm(conn: psycopg.Connection[Any]) -> Callable[[Sequence[str]], None]:
         def ensure(ids: Sequence[str]) -> None:
-            ensure_walking_times(conn, ids, osrm_breaker)
-            conn.commit()
+            try:
+                ensure_walking_times(conn, ids, osrm_breakers)
+            finally:
+                conn.commit()  # keep what was routed even if another graph's router failed
 
         return ensure
 

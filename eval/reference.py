@@ -6,6 +6,7 @@ database (and OSRM, for travel times not yet cached); tests use an in-memory one
 knows which pipeline produced the plan being checked, or which city it is in.
 """
 
+import contextlib
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -93,9 +94,12 @@ class DbReference:
 
     def prefetch(self, place_ids: Sequence[uuid.UUID], mode: str) -> None:
         if self.fill_travel_times and mode == "walk":
-            from backend.pipeline.matrix import ensure_walking_times  # needs OSRM; import lazily
+            # needs OSRM; import lazily
+            from backend.pipeline.matrix import OsrmUnavailable, ensure_walking_times
 
-            ensure_walking_times(self.conn, place_ids)
+            # What couldn't be routed stays unknown, and the checker reports it as unverified.
+            with contextlib.suppress(OsrmUnavailable):
+                ensure_walking_times(self.conn, place_ids)
 
     def _places(self, city: str) -> list[PlaceFacts]:
         if city not in self._city_places:
