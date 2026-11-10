@@ -101,6 +101,14 @@ addopts = "--strict-markers"
 root_package = "backend"
 
 [[tool.importlinter.contracts]]
+# Model output (and the web pages the extractor reads) can never write data on its own: whatever a
+# reply may change goes through code outside this layer (the reconciler, Phase 8.3).
+name = "The LLM layer touches no data: no database, retrieval, pipeline or jobs imports"
+type = "forbidden"
+source_modules = ["backend.llm"]
+forbidden_modules = ["backend.db", "backend.retrieval", "backend.pipeline", "backend.jobs"]
+
+[[tool.importlinter.contracts]]
 name = "Solvers are pure: no LLM, retrieval or database imports"
 type = "forbidden"
 source_modules = ["backend.solvers"]
