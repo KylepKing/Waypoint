@@ -228,8 +228,11 @@ injection string produces a valid `Finding` or nothing, and never changes anythi
 allowed fields. Also closes Phase 7's "kill the verification provider → degraded" criterion.
 
 Suggested split (one PR each; numbered 8.x so they don't clash with the spec's Phase 8b):
-- **8.1** `llm/extraction.py`: the isolated extractor (no tools, strict `Finding` schema, content
-  framing, discard rather than repair), with the injection test as its done-when. No network.
+- **8.1 (done in its PR)** `backend/llm/extraction.py`: `extract(page, PlaceRef, llm, ledger) ->
+  Extraction(finding | None, discarded)`. One cheap-model call with no tools, a strict `Finding`
+  schema (plus `instructions_found`), the page framed by a random per-call marker, discard rather
+  than repair, and the evidence quote must be in the page. Injection tests in
+  `tests/test_extraction.py`; an import-linter contract keeps `backend.llm` away from all data.
 - **8.2** Provider interface + two providers (the spec's places and web options; settings already in
   `config.py`), with per-provider timeout, concurrency cap, cache by place and date, and a breaker.
   Tests use fake providers and MockTransport.
