@@ -1,32 +1,40 @@
 # Waypoint — session handoff
 
-Written 2026-10-27 at the end of a long build session (Phases 1–6). Read this first in a new
+Refreshed 2026-11-09 after Phase 7 and the generality pass (PRs #19–#28). Read this first in a new
 session, then `DECISIONS.md`, then the spec section for the phase you are starting.
 
 ---
 
 ## 1. Where things stand
 
-**Phases 1–6 are complete and merged to `main`** (PRs #1–#18, all CI-green). Next is **Phase 7 —
-Jobs, API, streaming**.
+**Phases 1–7 are complete and merged to `main`**, plus the `waypoint` evaluation arm and a pass
+that removed New Orleans assumptions. Next is **Phase 8 — Verification layer** (§8).
 
 | Phase | What exists | Key paths |
 |---|---|---|
 | 1 Foundation | Docker Compose, Postgres (pgvector + PostGIS), FastAPI `/health`, config, Alembic, tooling | `docker-compose.yml`, `backend/config.py`, `backend/api/` |
-| 2 Data pipeline | Schema, OSM ingest, hours parser, aspects, Wikivoyage descriptions, embeddings, OSRM | `backend/pipeline/`, `alembic/versions/0002_data_model.py` |
+| 2 Data pipeline | Schema, OSM ingest (adult venues excluded), hours parser, aspects, Wikivoyage descriptions, embeddings, OSRM | `backend/pipeline/` |
 | 3 Solvers | Itinerary routing (OR-Tools), greedy fallback, budget knapsack, stay-area, meal slots, chain | `backend/solvers/` |
-| 4 Evaluation | Plan checker, 30-case dataset, runner (arms), CI workflow | `eval/`, `.github/workflows/ci.yml` |
-| 5 Retrieval | Hybrid search, solver input builder, hand-labeled relevance set + scorer | `backend/retrieval/`, `eval/retrieval_eval.py`, `eval/relevance/` |
-| 6 Agent harness | Gateway chat (retries, breaker, caching, per-trip cost cap), request parsing, tools, tool loop, orchestrator, run script | `backend/llm/gateway.py`, `backend/harness/` |
+| 4 Evaluation | Plan checker, 30-case dataset, runner with arms, fallback-rate report, CI workflow | `eval/`, `.github/workflows/ci.yml` |
+| 5 Retrieval | Hybrid search, solver input builder, hand-labeled relevance set + scorer | `backend/retrieval/`, `eval/retrieval_eval.py` |
+| 6 Agent harness | Gateway (retries, breaker, caching, per-trip cap), parsing, tools, loop, orchestrator | `backend/llm/gateway.py`, `backend/harness/` |
+| 7 Jobs, API, streaming | Procrastinate worker, `POST/GET /trips`, SSE with `Last-Event-ID`, idempotency, the full degradation ladder | `backend/jobs/`, `backend/api/`, `backend/harness/relax.py`, `backend/breaker.py` |
 
-**Spec done-when status:** every phase 1–6 met its done-when. Phase 6's was shown with one real run:
-a plain-English request → planned, explained itinerary for $0.12 (6 model calls).
+**Spec done-when status:** phases 1–6 met theirs. Phase 7: `POST /trips` answers in ~23 ms and the
+event stream shows stages completing; "killing the verification provider gives a degraded plan"
+waits for Phase 8, which adds that provider (the same behaviour already works for OSRM, and the
+breaker is ready for verification).
 
-**Tests:** 325 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs all of
-it on every PR and push to main.
+**First real evaluation:** the `waypoint` arm passed one case (`easy-weekend-solo`) with zero
+violations, $0.1005. The plan was over-packed (§7, pacing).
 
-**Spend on the OpenRouter key so far: ~$0.40 of the $25 limit** (Wikivoyage descriptions $0.12,
-probes, one Phase 6 run $0.12, one Phase 7b API run $0.11).
+**Tests:** 394 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
+on every PR and push to `main`. Migrations run to `0006`.
+
+**Spend on the OpenRouter key: $0.505 of the $25 limit** (as of 2026-11-02).
+
+**Local stack:** the dev database was on `0005` and the `api`/`worker` images were built before
+#28. After pulling `main`: `docker compose run --rm migrate`, then rebuild and restart (§2).
 
 ---
 
@@ -35,14 +43,15 @@ probes, one Phase 6 run $0.12, one Phase 7b API run $0.11).
 ### Prerequisites already set up on this machine
 - Docker Desktop (WSL2, ~15GB RAM), `uv`, Git, `gh` (logged in as KylepKing with `repo` + `workflow`
   scopes), Node/pnpm (for Phase 9).
-- `.env` exists (gitignored) with `OPENROUTER_API_KEY` filled. Template: `.env.example`.
+- `.env` exists (gitignored) with `OPENROUTER_API_KEY` filled. Template: `.env.example`. Unknown keys
+  are ignored, so old ones (e.g. `DEFAULT_CITY`) are harmless.
 - Raw data in `data/raw/` (gitignored): `louisiana-latest.osm.pbf`, the Wikivoyage dump, and
   `SNAPSHOT.md` (snapshot date **2026-10-13**). OSRM graph built in `data/osrm/`.
-- New Orleans is fully loaded in the database (1,241 places, 26.5k walking times cached).
+- New Orleans is loaded (1,240 places). It is the first **test** city, not a design target (§5).
 
-### ⚠️ The one thing to know: run Python tools in the `dev` container, not on Windows
-Windows Smart App Control on this machine blocks compiled Python modules (mypy, SQLAlchemy, uv's
-`.exe` shims). Everything runs in Docker:
+### ⚠️ Run Python tools in the `dev` container, not on Windows
+Windows Smart App Control blocks compiled Python modules and `.exe` shims on the host. Everything
+runs in Docker:
 
 ```bash
 docker compose up -d --wait db                       # database
@@ -50,15 +59,18 @@ docker compose --profile routing up -d --wait osrm   # walking-time router (need
 docker compose run --rm dev pytest -q                # tests (integration tests need db up)
 docker compose run --rm dev ruff check .
 docker compose run --rm dev ruff format .
-docker compose run --rm dev mypy
+docker compose run --rm dev mypy .
 docker compose run --rm dev lint-imports
-docker compose run --rm dev alembic check
+docker compose run --rm dev alembic check            # against the dev database: migrate it first
 ```
 
-After changing `pyproject.toml`/`uv.lock` or adding files the worker image needs:
-`docker compose --profile tools build dev worker`.
+After changing `pyproject.toml`/`uv.lock` or app code the running services use:
+`docker compose build api worker`, then `docker compose up -d --no-build api worker` from the main
+checkout (the worker mounts `./data`, which lives only there, not in worktrees).
 
-A pre-commit hook runs ruff, mypy and import-linter in the dev container on every commit.
+**The pre-commit hook is currently blocked:** it runs `.venv\Scripts\python.exe` on the host, and
+Smart App Control now refuses it ("Permission denied"). Run the same checks in Docker; PR #28 was
+committed with `--no-verify` once, with the user's OK. Don't skip the hook without asking.
 
 ### Useful commands
 ```bash
@@ -69,14 +81,16 @@ docker compose run --rm dev python -m backend.harness.run "Two nights in New Orl
 docker compose --profile routing up -d --wait
 curl -s -X POST localhost:8000/trips -H "Content-Type: application/json" -d '{"request": "..."}'
 curl -sN localhost:8000/trips/<trip_id>/events     # live stages, then `end`
-curl -s localhost:8000/trips/<trip_id>             # the saved plan
+curl -s localhost:8000/trips/<trip_id>             # the saved plan, with mode and fallbacks
 
-# Search-quality score against the labeled set (free, local model)
-docker compose run --rm dev python -m eval.retrieval_eval
-
-# Evaluation dataset check / plan evaluation (baseline arm COSTS money; replay arm is free)
+# Free checks
+docker compose run --rm dev python -m eval.retrieval_eval   # search quality (local model)
 docker compose run --rm dev python -m eval.dataset validate
-docker compose run --rm dev python -m eval.run_eval --arms replay:eval/runs/<dir>
+docker compose run --rm dev python -m eval.fallback_rate     # fallback rate by stage, saved trips
+
+# Plan evaluation. Paid arms cost money: ask the user first, and cap the run.
+docker compose run --rm dev python -m eval.run_eval --arms replay:eval/runs/<dir>      # free
+docker compose run --rm dev python -m eval.run_eval --arms waypoint --limit 1 --max-cost-usd 1
 docker compose run --rm dev python -m eval.run_eval --arms baseline --limit 3 --max-cost-usd 1
 
 # Rebuild a city's data (pipeline, in the worker container)
@@ -87,94 +101,99 @@ docker compose run --rm worker python -m backend.pipeline.embed new-orleans
 docker compose run --rm osrm-prepare louisiana-latest
 ```
 
+### Adding a city
+Add a `CityDefinition` to `backend/pipeline/cities.py` (slug, country, IANA timezone, Geofabrik
+extract, boundary, holiday subdivision), download its extract, run the pipeline above, and build its
+OSRM graph. If its extract differs from the graph `OSRM_URL` serves (`OSRM_GRAPH`), run another
+`osrm-routed` and add it to `OSRM_ROUTERS` (`{"graph": "url"}`); without a router the city still
+plans, with estimated walking times (degraded).
+
 ### Containers (docker-compose.yml)
 `db` (host port **5433**; a native Windows Postgres holds 5432) · `migrate` (one-shot
 `alembic upgrade head`) · `api` (port 8000) · `osrm` (profile `routing`, port 5000, graph from
-`OSRM_GRAPH`) · `worker` (the Procrastinate job worker, 2 replicas, started by `up`; the same image
-runs the pipeline CLIs via `run`) · `dev` (profile `tools`) · `osrm-prepare` (one-shot).
+`OSRM_GRAPH`) · `worker` (Procrastinate, 2 replicas; the same image runs the pipeline CLIs via `run`)
+· `dev` (profile `tools`) · `osrm-prepare` (one-shot).
 
 ---
 
 ## 3. Architecture map
 
-Request flow (Phase 6, synchronous; Phase 7 makes it a job):
-
 ```
-plain text ─► harness/constraints.parse_request  (LLM, strict JSON, retry once, else ask a question)
-          ─► orchestrator: resolve city (repo.city_slug) + named places (resolve_place: spelling, then meaning)
-          ─► harness/loop.run_loop  (LLM + tools: search_places, get_place_details, solve_itinerary)
-                 search_places   ─► retrieval/repository.PlaceRepository.search (pgvector+PostGIS+aspects)
-                 solve_itinerary ─► retrieval/candidates.build ─► solvers/chain.plan_trip
-                                     (budget ─► stay_area ─► itinerary routing, greedy fallback)
-          ─► fallback: deterministic retrieval + solve if the loop fails (mode = degraded)
-          ─► explain (LLM) ─► TripOutcome (plan, explanation, events, ledger, prompt versions)
+POST /trips ─► trips row + Procrastinate job ─► worker: jobs/tasks.plan_trip
+  harness/orchestrator.plan_request (time budget: 90% of JOB_TIMEOUT_SECONDS)
+    parse    constraints.parse_request (LLM, strict JSON; else a clarifying question)
+             └ model down ─► basic mode (one cheap call, BASIC_NOTICE on top)
+    resolve  city + named places (spelling, then meaning)
+    retrieve loop.run_loop: search_places / get_place_details / solve_itinerary
+             └ loop fails or no plan ─► deterministic retrieval (degraded)
+    improve  relax.py: thin pool ─► one broad search; infeasible ─► relax lowest-priority constraint
+    solve    candidates.build (walking times per city graph; OSRM down ─► estimates, degraded)
+             ─► solvers/chain: budget ─► stay area ─► routing (greedy fallback, degraded)
+    explain  LLM (or a template when it fails or time is short)
+  ─► trips / trip_days / trip_stops / trip_events (NOTIFY ─► SSE) / llm_calls / fallbacks
 ```
 
 | Module | Role |
 |---|---|
 | `backend/config.py` | Every env var, validated at startup. Nothing else reads `os.environ`. |
-| `backend/llm/gateway.py` | **Only** module that calls a model. Batch API path (Phase 2) + `Gateway.chat` (Phase 6): retries, circuit breaker, prompt caching, per-trip `Ledger` cap. |
-| `backend/harness/` | Constraints parsing, tools, loop, orchestrator, `run.py`, prompts (`prompts/*.md`, versioned). Nothing imports the harness. |
-| `backend/retrieval/` | `queries.py` (PlaceQuery, merge, embedder with bge query prefix), `repository.py` (all retrieval SQL), `candidates.py` (solver input). |
+| `backend/breaker.py` | The circuit breaker: one per dependency per process (LLM, each OSRM router). |
+| `backend/llm/gateway.py` | **Only** module that calls a model: batch path + `Gateway.chat` (retries, breaker, caching, per-trip `Ledger`). |
+| `backend/harness/` | Parsing, tools, loop, orchestrator, `relax.py`, prompts (`prompts/*.md`, versioned and recorded per trip). Nothing imports the harness except jobs. |
+| `backend/jobs/` | Procrastinate app, the planning task, what a job writes (`store.py`). |
+| `backend/api/` | `POST /trips`, `GET /trips/{id}`, SSE events. Never imports the solvers, even indirectly. |
+| `backend/retrieval/` | `queries.py`, `repository.py` (all retrieval SQL), `candidates.py` (solver input, walking estimates). |
 | `backend/solvers/` | Pure: no DB/LLM/network (enforced). `models.py` is the contract. |
-| `backend/pipeline/` | Offline CLIs: `ingest_osm`, `osm_tags`, `parse_hours`, `aspects`, `wikivoyage`, `ingest_wikivoyage`, `embed`, `matrix`, `cities.py` (city definitions). |
-| `backend/names.py` | Name matching for any script (word-agreement rule prevents prefix false matches). |
-| `eval/` | `checker.py` (5 violation kinds), `plan.py` (neutral plan format), `reference.py`, `dataset.py` + `dataset/`, `arms.py`, `run_eval.py`, `retrieval_eval.py` + `relevance/`. |
-
-Import-linter contracts (pyproject): solvers are pure; nothing imports the harness (jobs exempt);
-the API never imports solvers, even indirectly.
+| `backend/pipeline/` | Offline CLIs and city definitions; `matrix.py` routes each city by its own graph. |
+| `eval/` | Checker, plan format, dataset, arms (`baseline`, `waypoint`, `replay`; `baseline_rag` pending), runner, retrieval eval, fallback rate. |
 
 ---
 
 ## 4. Decisions (full rationale in DECISIONS.md)
 
-1. Demo now, product later. 2. Local embeddings bge-base, 768 dims. 3. City #1 New Orleans.
-4. No Yelp; aspects computed in PostGIS. 5. **Models via OpenRouter**: `anthropic/claude-opus-5`
-primary, `anthropic/claude-haiku-4.5` cheap (Haiku 4.5 has **no** batch endpoint → direct calls).
-6. React frontend at Phase 9. 7. CARTO tiles for dev. **8. Uncovered cities get an on-demand
-build** (Phase 8b): OSM via Overpass + Wikivoyage + online hours, **LLM-estimated walking times
-labeled as estimates**, Google lookups capped (`ON_DEMAND_MAX_PLACES_LOOKUPS`=30/build,
-`PLACES_MONTHLY_BUDGET_USD`). **9. Currency**: prices in the destination's currency plus the user's
-home-currency equivalent (home currency from browser locale / IP region, remembered in a cookie);
-money becomes minor units + ISO 4217 code. Must land before 8b.
+1. Demo now, product later. 2. Local embeddings bge-base (English), 768 dims. 3. City #1 New
+Orleans. 4. No Yelp; aspects computed in PostGIS. 5. Models via OpenRouter: `anthropic/claude-opus-5`
+primary, `anthropic/claude-haiku-4.5` cheap. 6. React frontend at Phase 9. 7. CARTO tiles for dev.
+8. Uncovered cities get an on-demand build (Phase 8b); opening hours from OSM, then a web search via
+the Phase 8 extractor. 9. Currency: destination prices plus the home-currency equivalent; money
+becomes minor units + ISO 4217. Must land before 8b.
 
-**Settled 2026-10-27:** on-demand cities get opening hours from OSM first, then an LLM web search for
-the shortlist only (through the Phase 8 isolated extractor), with Google Places off by default
-(decision 8 step 2).
+**10. Multi-city and multi-country trips — PROPOSED, not decided.** Trips as ordered legs (city,
+dates, hotel each) with estimated transfers. Five open questions need the user's answers. Until then,
+follow its "rules for code written before this lands".
 
 ---
 
 ## 5. Working with this user (preferences learned)
 
-- **Build for any trip, anywhere.** Never design around New Orleans; it is only the first test city.
-  Tests use invented cities ("Testville", "Riverton", "Lakeside"). Keep city specifics in data/config.
-- **Break work into parts, one PR each, against `main`.** Don't stack PRs (the user merges as they
-  pop up; stacked PRs once merged into side branches instead of main). If a part depends on an
-  unmerged PR, say "merge #N first". The user **squash-merges**.
-- **Limit LLM spend and report it.** Tests use fakes (`tests/harness/fake_llm.py`, httpx
-  MockTransport). Do at most one real end-to-end run per phase, with a cap, and report the exact
-  cost (from the ledger and the key's usage: `GET https://openrouter.ai/api/v1/key`). Don't run paid
-  evaluations without asking (the user declined a paid baseline run once).
-- Wants plain explanations and short status updates; asks for decisions on product questions
-  (meal slots, currency, on-demand cities were all user decisions).
+- **Build for any trip, anywhere, and later multi-city and multi-country.** New Orleans is only the
+  first test city. Tests use invented cities ("Testville", "Lakeside"). Keep city specifics in
+  data/config, and timezone, holidays, routing and currency per city. Flag anything that would block
+  multi-city trips.
+- **Break work into parts, one PR each, against `main`.** Don't stack PRs. The user squash-merges.
+- **Limit LLM spend and report it.** Fakes in tests; at most one capped real run when a phase needs
+  it; report the exact cost from the ledger and the key's usage (`GET
+  https://openrouter.ai/api/v1/key`; its counter lags a few minutes). Ask before paid evaluation
+  runs.
+- Wants plain explanations and short status updates; makes the product decisions (meal slots,
+  currency, on-demand cities, multi-city).
 
 ---
 
-## 6. Gotchas that cost time this session
+## 6. Gotchas
 
-- **Shell quoting**: bash heredocs containing apostrophes or nested heredocs repeatedly broke in
-  this Git Bash. Write commit messages / PR bodies / scripts to files (scratchpad) with the Write
-  tool, then `git commit -F file` / `gh pr create --body-file file`. Never nest heredocs.
-- **`\uXXXX` escapes** got mangled by sed/python one-liners; use the Edit tool for such lines.
-- **Git Bash path conversion**: `docker compose run ... /scratch/x.py` needs `MSYS_NO_PATHCONV=1`.
-- Docker Desktop restarts stop all services; restart `db` (and `osrm`) before integration tests,
-  or they silently **skip** (check for "N skipped").
+- **Shell quoting**: bash heredocs with apostrophes break in this Git Bash. Write commit messages,
+  PR bodies and scripts with the Write tool, then `git commit -F` / `gh pr create --body-file`.
+- **`\uXXXX` escapes** get mangled by sed and the Edit tool; use Python's `\N{...}` names.
+- **Git Bash path conversion**: container paths need `MSYS_NO_PATHCONV=1`.
+- Integration tests silently **skip** without `db` up; check for "N skipped".
+- Tests build their own throwaway `waypoint_test` database. `alembic check` runs against the dev
+  database, so migrate it first, or check on a scratch database.
+- Mixing paths from different test folders in one `pytest` call can skip `tests/integration/conftest.py`
+  ("fixture 'conn' not found"); run the full suite or one folder.
+- OSRM snaps any coordinate to its own graph's roads: a city outside the graph gets wrong times,
+  not an error. That's why routing is per city graph (`cities.routing_graph`).
 - `pgvector` filtered HNSW search needs `SET LOCAL hnsw.iterative_scan` (done in the repository).
 - OR-Tools holds the GIL: threads don't parallelize solves.
-- `postgis/postgis:16-*` images are on Debian bullseye (apt repo gone); our DB image is
-  `pgvector/pgvector:0.8.7-pg16-bookworm` + PostGIS.
-- pytest fixtures shared across test modules go through `tests/integration/conftest.py` (importing
-  a fixture into a test module trips ruff F811).
 
 ---
 
@@ -182,72 +201,49 @@ the shortlist only (through the Phase 8 isolated extractor), with Google Places 
 
 | Issue | Where it shows | Notes |
 |---|---|---|
-| **Opening-hours coverage 31%** | Famous places (City Park, Audubon Park, many jazz clubs) never retrieved: the hours rule excludes places with no OSM hours | Default decision: keep them stored, don't recommend; Phase 8 verification can fill hours. Revisit. |
-| **No prices** in OSM | Budget can only constrain the hotel; checker reports costs as unverified | Ties to decision 9 / pricing |
-| Weak search for generic text | "cocktail bar" nDCG 0.44, "things for kids" 0.62; "Rawhide" (a leather bar) shows up for jazz | OSM-only descriptions ("X is a bar on Y St") give embeddings little; better descriptions or category hints would help. Measure with `eval.retrieval_eval`. |
-| Chain branches crowd results | "beignets and coffee" has 6 repeats in its top 10 | Collapse same-name hits in search |
-| Infeasible → "relax lowest-priority constraint" | Not implemented; infeasible plans are returned with `binding_constraint` | Spec degradation ladder, Phase 7 |
-| CI doesn't run the eval suite | Needs a loaded city + LLM key in CI | Decide: rebuild city in CI (~15 min) vs self-hosted runner |
-| Model choice | Haiku 5.5 is listed at 1/10th of Haiku 4.5's price and supports batch | Changing the cheap model is a decision-5 change; matters for Phase 8 volume |
+| **Opening-hours coverage 31%** | Places with no OSM hours (City Park, many jazz clubs) are never recommended | Phase 8 verification can fill hours |
+| **No prices** in OSM | The budget constrains only the hotel; stop costs are unverified | Decision 9 and a price source |
+| **Pacing** | The first real run: 9–10 stops a day, ~3 h walking on day one, a bar at 9 a.m. | The checker doesn't score it, so pass rates flatter plans. Consider pacing limits and checker rules |
+| **English only** | bge-base-en embeddings, English Wikivoyage, English name rules | Blocks non-English cities; decision 10 open question 5 |
+| **One evaluation city** | All 30 cases and the relevance set are New Orleans | Add a second city, ideally outside the US |
+| Weak search for generic text | "cocktail bar" nDCG 0.44, "things for kids" 0.62 | OSM-only descriptions give embeddings little |
+| Chain branches crowd results | "beignets and coffee" has 6 repeats in its top 10 | Collapse same-name hits |
+| `baseline_rag` arm | Still a placeholder | Needed for Phase 10's three-arm comparison |
+| CI doesn't run the eval suite | Needs a loaded city + LLM key | Rebuild a city in CI vs a self-hosted runner |
+| Model choice | Haiku 5.5 is ~1/10th of Haiku 4.5's price and supports batch | A decision-5 change; matters for Phase 8 volume |
+| Map tiles licence | CARTO is dev-only | Pick a provider before any public launch (decision 7) |
 
 ---
 
-## 8. Next: Phase 7 — Jobs, API, streaming (suggested parts)
+## 8. Next: Phase 8 — Verification layer (suggested parts)
 
-Spec: "Procrastinate integration, the endpoints table, progress events over LISTEN/NOTIFY plus SSE
-with Last-Event-ID resume, idempotency keys, and the degradation ladder including basic mode."
-Done when: `POST /trips` returns in under 200 ms, the event stream shows stages completing, and
-killing the verification provider mid-run produces a `degraded` plan rather than an error.
+Spec ("Verification layer and security"): a provider interface with two implementations, the
+isolated schema-constrained extractor, the reconciler writing `opening_hours_exceptions`,
+corroboration rules, caching and concurrency limits. Done when: a seeded page containing an
+injection string produces a valid `Finding` or nothing, and never changes anything outside the
+allowed fields. Also closes Phase 7's "kill the verification provider → degraded" criterion.
 
-Suggested split (one PR each):
-- **7a (done in its PR)** Procrastinate worker + `trips` persistence: run `harness.orchestrator.plan_request` as a
-  job (`backend/jobs/tasks.py`), write trips/trip_constraints/trip_days/trip_stops, store the ledger
-  (new `llm_calls` table → monthly budget), record prompt versions. The `trip_events` table already
-  exists (migration 0002). Worker must keep the solver out of the API's import graph (contract).
-- **7b (done in its PR)** API: `POST /trips` (idempotency key), `GET /trips/{id}`, SSE
-  `GET /trips/{id}/events` with `Last-Event-ID` replay from `trip_events` then LISTEN/NOTIFY. The
-  API defers through `defer_app` (no task imports): Procrastinate imports an app's `import_paths`
-  on every `configure_task`, which would load the harness and solvers into the API.
-- **7c** Degradation ladder, in parts:
-  - **7c-1 (done in its PR)** Basic mode: one cheap-model call from the raw request under the
-    spec's notice (`BASIC_NOTICE`, prepended by code), when parse exhausts the gateway's retries or
-    the database fails before there is a plan. A solved plan is never swapped for a basic one; a
-    spent budget fails the trip. `trips.failure_reason` now also records why a done trip is
-    degraded or basic.
-  - **7c-2 (done in its PR)** `backend/harness/relax.py`. Infeasible → relax the lowest-priority
-    binding constraint, one step per re-solve: an unschedulable must-include becomes optional; a
-    budget shortfall first searches hotels without the lodging preferences, then drops paid
-    must-includes, priciest first. The budget, dates and day window are never relaxed. Each step
-    goes to the explanation (`relaxed_to_fit`, explain@v3); the mode stays full. Too few places
-    (fewer than trip days, or no hotel) → one broad search, then degraded (or basic with no hotel
-    at all). `search_places` doubles a nearby radius once when it finds too little.
-  - **7c-3 (done in its PR)** `backend/breaker.py` is the one circuit breaker, used by the LLM
-    gateway and now OSRM (one per worker process). OSRM down or its breaker open → straight-line
-    walking estimates held in memory (never stored), trip degraded, explanation says they're
-    estimates (explain@v4). Per-stage time budget from the job timeout: the agent loop gets what
-    is left after `STAGE_RESERVE_SECONDS` (or is skipped), the explanation call is skipped with
-    under one LLM timeout left. Each fallback is saved by stage in `trips.fallbacks` (migration
-    0005, also on `GET /trips/{id}`); `python -m eval.fallback_rate` reports the rate by stage.
-    Verification gets its breaker when Phase 8 adds the provider.
-- **`waypoint` eval arm (done in its PR)** `eval/arms.py` `WaypointArm` runs `plan_request`
-  exactly as the worker does (same trip spend cap, time budget, breakers), told only what every
-  arm is told. Its plan carries place ids; basic mode scores as no plan; infeasible is a refusal
-  with the binding constraint; clarify / unsupported city is a failed run. Fallbacks go into
-  results.jsonl and a "Fallbacks by stage" row in summary.md. Paid: run it only when asked, e.g.
-  `python -m eval.run_eval --arms waypoint --limit 1 --max-cost-usd 1` (the dev database must
-  be migrated to 0005 first).
+Suggested split (one PR each; numbered 8.x so they don't clash with the spec's Phase 8b):
+- **8.1** `llm/extraction.py`: the isolated extractor (no tools, strict `Finding` schema, content
+  framing, discard rather than repair), with the injection test as its done-when. No network.
+- **8.2** Provider interface + two providers (the spec's places and web options; settings already in
+  `config.py`), with per-provider timeout, concurrency cap, cache by place and date, and a breaker.
+  Tests use fake providers and MockTransport.
+- **8.3** `verification/reconciler.py`: bounded blast radius (only status or hours of places already
+  in the candidate set), corroboration before dropping a place, `opening_hours_exceptions` rows,
+  every finding logged to `verifications`.
+- **8.4** Wire it into the harness between retrieval and solving (`verify_places` tool or stage),
+  stops marked verified or flagged, the `verification` fallback, and the Phase 7 criterion test.
 
-The spec's Phase 7 text and the endpoints table are in
-`Waypoint — technical specification and build plan.md` ("Job pipeline and API", "Degradation and
-fallback"). `SETUP-CHECKLIST.md` §4c/§5 have the Procrastinate notes (separate schema; exclude its
-tables from autogenerate — already handled in `alembic/env.py`).
+Keep it city- and language-agnostic: providers take a place (name, coordinates, city, country), never
+a New Orleans assumption, and dates are evaluated in the place's city timezone. Then decision 9
+(currency), Phase 8b (on-demand cities), Phase 9 (frontend) and Phase 10 (results).
 
 ---
 
 ## 9. Repo hygiene
 
-- Remote branches from merged PRs still exist on GitHub (`phase-3-solvers`, `phase-4a-checker`,
-  `phase-4b-dataset-runner`, `phase-5a…`, `phase-5b…`, `phase-6a…`, `phase-6b…`, `ci-workflow`,
-  `decision-on-demand-cities`). Safe to delete.
-- Local: on `main`, clean, up to date with origin.
-- Scratch scripts from this session lived in the session scratchpad and are not in the repo.
+- Remote branches from merged PRs still exist on GitHub (`ci-workflow`, `decision-on-demand-cities`,
+  `phase-3-solvers` … `phase-7b-api`, `claude/generality-routing`). Safe to delete.
+- The main checkout is on the old `phase-7b-api` branch; switch it to `main` and pull.
+- Scratch scripts live in the session scratchpad, not the repo. `eval/results/` is gitignored.
