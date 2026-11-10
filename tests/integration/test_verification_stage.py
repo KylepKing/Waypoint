@@ -15,10 +15,12 @@ from backend.llm.extraction import Finding
 from backend.llm.gateway import Ledger
 from backend.retrieval.repository import PlaceRepository
 from backend.verification.providers.base import (
+    Cancelled,
     Evidence,
     PlaceToCheck,
     ProviderUnavailable,
     SourceKind,
+    never,
 )
 from backend.verification.verifier import EvidenceCache, Verifier
 from tests.harness.fake_llm import FakeLLM, as_json, text, tools
@@ -39,7 +41,9 @@ class FakeProvider:
     name: str = "fake"
     checked: list[str] = field(default_factory=list)
 
-    def check(self, place: PlaceToCheck, on: date, ledger: Ledger) -> list[Evidence]:
+    def check(
+        self, place: PlaceToCheck, on: date, ledger: Ledger, cancelled: Cancelled = never
+    ) -> list[Evidence]:
         self.checked.append(place.name)
         if self.dead:
             raise ProviderUnavailable("connection refused")

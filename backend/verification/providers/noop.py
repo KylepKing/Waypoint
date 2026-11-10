@@ -5,12 +5,14 @@ from dataclasses import dataclass
 from datetime import date
 
 from backend.llm.gateway import Ledger
-from backend.verification.providers.base import Evidence, PlaceToCheck
+from backend.verification.providers.base import Cancelled, Evidence, PlaceToCheck, never
 
 
 @dataclass(frozen=True)
 class NoopProvider:
     name: str = "noop"
 
-    def check(self, place: PlaceToCheck, on: date, ledger: Ledger) -> list[Evidence]:
+    def check(
+        self, place: PlaceToCheck, on: date, ledger: Ledger, cancelled: Cancelled = never
+    ) -> list[Evidence]:
         return []

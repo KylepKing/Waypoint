@@ -65,7 +65,10 @@ class Verifier:
                 {}, tuple(p.place_id for p in places), f"{self.provider.name} is failing"
             )
         found: dict[str, list[Evidence]] = {}
-        stop = threading.Event()  # the breaker opened, or the trip's budget ran out
+        # Set when the breaker opens, the trip's budget runs out or the deadline passes. Checks
+        # already running see it too (`cancelled`) and stop spending: their result would be
+        # thrown away.
+        stop = threading.Event()
 
         def one(place: PlaceToCheck) -> None:
             if stop.is_set():
@@ -78,7 +81,7 @@ class Verifier:
                 stop.set()
                 return
             try:
-                evidence = self.provider.check(place, on, ledger)
+                evidence = self.provider.check(place, on, ledger, cancelled=stop.is_set)
             except ProviderUnavailable as exc:
                 logger.warning("%s failed for %s: %s", self.provider.name, place.name, exc)
                 self.breaker.failed()
@@ -87,6 +90,8 @@ class Verifier:
                 stop.set()
                 return
             self.breaker.succeeded()
+            if stop.is_set():
+                return  # cut short: partial evidence is neither cached nor reported
             self._store(place.place_id, on, evidence)
             found[place.place_id] = evidence
 

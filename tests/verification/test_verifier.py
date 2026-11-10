@@ -14,10 +14,12 @@ from backend.config import get_settings
 from backend.llm.extraction import Finding
 from backend.llm.gateway import BudgetExceeded, Ledger
 from backend.verification.providers.base import (
+    Cancelled,
     Evidence,
     PlaceToCheck,
     ProviderNotConfigured,
     ProviderUnavailable,
+    never,
 )
 from backend.verification.providers.noop import NoopProvider
 from backend.verification.providers.places import PlacesProvider
@@ -41,7 +43,9 @@ class FakeProvider:
     most_at_once: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def check(self, place: PlaceToCheck, on: date, ledger: Ledger) -> list[Evidence]:
+    def check(
+        self, place: PlaceToCheck, on: date, ledger: Ledger, cancelled: Cancelled = never
+    ) -> list[Evidence]:
         with self.lock:
             self.calls.append(place.place_id)
             self.running += 1
@@ -165,3 +169,35 @@ def test_provider_from_settings(env: pytest.MonkeyPatch) -> None:
     configure(env, WEB_SEARCH_PROVIDER="exa")
     with pytest.raises(ProviderNotConfigured, match="exa"):
         provider_from_settings(llm)
+
+
+@dataclass
+class SlowSteps:
+    """Each check is several paid steps; it stops between steps once cancelled."""
+
+    name: str = "slow"
+    steps: int = 0
+
+    def check(
+        self, place: PlaceToCheck, on: date, ledger: Ledger, cancelled: Cancelled = never
+    ) -> list[Evidence]:
+        for _ in range(20):
+            if cancelled():
+                break
+            self.steps += 1
+            time.sleep(0.05)
+        return [Evidence(place.place_id, OPEN, "https://x.example", "x.example", "web", self.name)]
+
+
+def test_the_deadline_stops_checks_already_running_and_caches_nothing_partial() -> None:
+    provider = SlowSteps()
+    cache = EvidenceCache(3600)
+    v = Verifier(provider, breaker=CircuitBreaker(3, 60), concurrency=2, cache=cache)
+    run = v.run(PLACES[:2], on=ON, ledger=Ledger(), deadline_seconds=0.2)
+    assert set(run.unverified) == {"p0", "p1"}
+    time.sleep(0.3)  # let the cut-short threads notice and finish
+    steps = provider.steps
+    assert steps < 20  # far fewer than two full checks (40 steps)
+    time.sleep(0.2)
+    assert provider.steps == steps  # nothing still running
+    assert cache.get(("slow", "p0", ON)) is None
