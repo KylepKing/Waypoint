@@ -6,6 +6,8 @@ future change is a deliberate reversal rather than a rediscovery.
 Decided 2026-09-29. Supersedes §0 of `SETUP-CHECKLIST.md`. Decision 5 revised 2026-10-13 (OpenRouter).
 Decisions 8 and 9 added 2026-10-20 (on-demand cities, currency).
 Decision 8 step 2 settled 2026-10-27 (where on-demand cities get opening hours).
+Decision 10 proposed 2026-11-09 (multi-city and multi-country trips); the user answered its open
+questions the same day.
 
 | # | Decision | Choice |
 |---|---|---|
@@ -18,6 +20,7 @@ Decision 8 step 2 settled 2026-10-27 (where on-demand cities get opening hours).
 | 7 | Map tiles | CARTO for dev, behind `VITE_MAP_TILE_URL`; provider chosen at launch |
 | 8 | Uncovered cities | Built on demand from online sources, then planned by the same pipeline; walking times are LLM estimates, labeled as such; paid lookups capped |
 | 9 | Currency | Prices in the destination's currency, plus the equivalent in the user's home currency, detected from their region |
+| 10 | Multi-city trips | **Proposed, questions answered:** a trip is an ordered list of legs (city, dates, hotel each), up to 5 legs and 21 nights, with estimated ground and air transfers (durations and prices) |
 
 ---
 
@@ -311,6 +314,97 @@ Decided 2026-10-20. Applies to every trip, curated or not.
   (`budget`), because not every currency has cents (yen has none, some currencies have three
   decimal places). `trips` gains `home_currency` and the exchange-rate date. Today's `*_cents`
   columns become `*_minor` with a currency.
+
+## 10. Multi-city and multi-country trips — trips as legs (PROPOSED; questions answered)
+
+Proposed 2026-11-09. Waypoint should later plan a trip through several cities, across borders:
+"four nights in Lisbon, then three in Porto", or "Paris, Amsterdam and Berlin in ten days". Nothing
+here is built yet. This records the target shape, so work done before it lands doesn't block it,
+and the user's answers to its open questions (at the end).
+
+### The model: a trip is an ordered list of legs
+
+| | Today | Proposed |
+|---|---|---|
+| Trip | One city, one date range | Ordered **legs**; a single-city trip is one leg, with no special case |
+| Leg | — | A city (curated or on-demand), its start date and nights, its own hotel |
+| Between legs | — | A **transfer** on the changeover day: from leg A's hotel to leg B's hotel |
+| Shared across legs | — | Travelers, total budget (in the home currency, decision 9), day window, interests |
+| Per leg | — | Places to include or avoid (resolved within that leg's city), optional extra interests |
+
+### What changes, layer by layer
+
+- **Parsing.** `TripConstraints` gains `legs: [{city, start_date, nights, must_include, must_avoid}]`.
+  A request that names cities but not how to split the nights gets a clarifying question with a
+  suggested split (answer 1). A named place is looked up in its own leg's city.
+- **Retrieval.** Already city-scoped: each leg searches its own city. Walking times are already
+  routed per city graph, and never between graphs (PR #28).
+- **Solving.** Each leg goes through today's solver chain on its own: its hotel, its days, its
+  opening hours, in its city's timezone. The changeover day loses the transfer's duration from its
+  window: depart leg A's hotel in the morning, plan the rest of the day in leg B. Each leg has its
+  own budget, set by the traveler or shared out by the planner (answer 3).
+- **Transfers.** In v1 they are estimates, not bookings: a door-to-door duration and a price for
+  the mode that fits the distance (ground for shorter hops, otherwise a flight), from free travel
+  information (answer 2), shown as unverified estimates like on-demand walking times. The transfer
+  price counts against the budget. Bookable rail and flight data is later.
+- **Time.** Stop times stay local clock times, and each day belongs to a leg, so its timezone is
+  its leg's city's. A transfer across timezones shows both local times.
+- **Money.** Needs decision 9 first: each leg's prices are in its own country's currency, and the
+  budget packager converts them into the budget's currency.
+- **Degradation.** Each leg can degrade on its own (for example one leg on estimated walking
+  times). The trip's mode is its worst leg's, and `fallbacks` record which leg fell back.
+- **Schema.** A new `trip_legs` table (trip, sequence, city, start date, nights, hotel). `trip_days`
+  gain their leg; `trips.city_id` becomes the first leg's city, or is dropped. `trip_constraints`
+  splits into trip-level and leg-level fields.
+- **Evaluation.** `TripRequest` gains legs; the checker checks each day against its leg's city and
+  checks that transfers fit their days. The dataset needs multi-city cases.
+- **API and UI.** `TripView` gains legs; the frontend (Phase 9) groups day tabs by leg and maps
+  each leg.
+
+### What already supports it
+
+City-scoped retrieval, per-city timezone and public holidays, per-city routing graphs with
+estimated times where no graph exists, place ids that carry their city, and the evaluation checker's
+neutral plan format (dated days, named stops).
+
+### Suggested order
+
+After decision 9 (currency) and Phase 8b (on-demand cities), since a multi-country trip needs both:
+1. legs in constraints and the schema, with today's trips as one leg;
+2. per-leg solving with the budget shared out, and transfer estimates;
+3. checker and evaluation cases for multi-city trips;
+4. legs in the API and the frontend.
+
+### Rules for code written before this lands
+
+- Don't add new "one city per trip" assumptions: look a place's city up from the place, and keep
+  timezone, holidays, routing and currency per city, never global.
+- Keep pairs of places in different cities out of walking-time logic.
+- When a design choice would block multi-city trips, flag it rather than assume a single city.
+
+### The user's answers (2026-11-09)
+
+1. **Splitting nights.** When the traveler names cities but not how long in each, **ask**, and put
+   a suggested split in the question, weighted by each city's popularity within its country (from a
+   web search for now, through the Phase 8 isolated extractor). Later, an internal list per country
+   ranks its cities by popularity from research, and the suggestion comes from that instead.
+2. **Transfers: ground and air,** with estimated door-to-door durations **and estimated prices**
+   from current, free travel information. Google Flights has no public API and its terms forbid
+   scraping, so the price source must be one with free, allowed access. **[VERIFY]** candidate
+   sources (coverage, terms, rate limits) when transfers are built. Prices and durations are shown
+   as unverified estimates; nothing is booked.
+3. **Budget across legs: the traveler sets one per leg,** or leaves it to the planner. Left to the
+   planner, it shares out the total (v1: by each leg's nights, carrying what one leg doesn't use into
+   the next) and says how in the explanation.
+4. **Limits: up to 5 legs and 21 nights** in total.
+5. **Language: a separate decision** (a change to decision 2: a multilingual embedding model and
+   other-language Wikivoyage), scheduled before the first non-English city. Multi-city work doesn't
+   wait for it.
+
+With these answered, decision 10 is ready to settle when its work is scheduled (after decision 9
+and Phase 8b).
+
+---
 
 ## Consolidated deltas to the spec
 
