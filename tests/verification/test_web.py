@@ -12,7 +12,12 @@ import pytest
 
 from backend.llm.gateway import Ledger, LLMUnavailable
 from backend.verification.providers.base import PlaceToCheck, ProviderUnavailable
-from backend.verification.providers.web import WebProvider, public_url, readable_text
+from backend.verification.providers.web import (
+    WebProvider,
+    focus_text,
+    public_url,
+    readable_text,
+)
 from tests.harness.fake_llm import FakeLLM, as_json
 
 PLACE = PlaceToCheck(
@@ -94,28 +99,23 @@ def make(
     return WebProvider(llm, search, "key", client, fake_dns), sent, llm
 
 
-def test_own_site_first_then_search_results_one_finding_per_domain() -> None:
+def test_a_claimed_closure_reads_every_source_one_finding_per_domain() -> None:
+    # A closure needs corroboration, so reading goes on past the first source.
+    closed = "Closed for renovation, 10:00 to 17:00 hours suspended."
     search = [
-        {
-            "url": "https://guide.example/harbour",
-            "raw_content": "Harbour Museum hours: 10:00 to 17:00, Tue-Sun.",
-        },
-        {
-            "url": "https://www.harbour-museum.example/visit",
-            "raw_content": "Visit: open 10:00 to 17:00.",
-        },
-        {
-            "url": "https://blog.example/post",
-            "raw_content": "We loved Harbour Museum, open 10:00 to 17:00.",
-        },
+        {"url": "https://guide.example/harbour", "raw_content": f"Harbour Museum: {closed}"},
+        {"url": "https://www.harbour-museum.example/visit", "raw_content": closed},
+        {"url": "https://blog.example/post", "raw_content": f"Sadly {closed}"},
     ]
     web, sent, llm = make(
         {"https://harbour-museum.example/": OWN_PAGE},
         search,
         [
-            finding("Open Tuesday to Sunday, 10:00 to 17:00."),
-            finding("Harbour Museum hours: 10:00 to 17:00, Tue-Sun."),
-            finding("We loved Harbour Museum, open 10:00 to 17:00."),
+            finding(
+                "Open Tuesday to Sunday, 10:00 to 17:00.", "temporarily_closed", confidence="medium"
+            ),
+            finding(f"Harbour Museum: {closed}", "temporarily_closed"),
+            finding(f"Sadly {closed}", "temporarily_closed"),
         ],
     )
     evidence = web.check(PLACE, ON, Ledger())
@@ -264,3 +264,70 @@ def test_search_failures_and_model_outages_are_provider_failures() -> None:
 def test_readable_text_keeps_visible_blocks() -> None:
     html = "<div>Open <b>daily</b></div><style>p{}</style><p>9:00 - 18:00</p><!-- hidden -->"
     assert readable_text(html) == "Open daily\n9:00 - 18:00"
+
+
+def test_a_high_confidence_answer_on_the_own_site_skips_the_search() -> None:
+    web, sent, llm = make(
+        {"https://harbour-museum.example/": OWN_PAGE},
+        [{"url": "https://guide.example/harbour", "raw_content": "10:00 to 17:00"}],
+        [finding("Open Tuesday to Sunday, 10:00 to 17:00.")],
+    )
+    evidence = web.check(PLACE, ON, Ledger())
+    assert [e.source_kind for e in evidence] == ["own_site"]
+    assert len(llm.sent) == 1
+    assert not any(r.url.host == "api.tavily.com" for r in sent)  # no search credit spent
+
+
+def test_reading_stops_at_the_first_solid_open() -> None:
+    no_site = PlaceToCheck("p1", "Harbour Museum", 10.0, 20.0, "Testville", "XX")
+    search = [
+        {"url": f"https://{host}/harbour", "raw_content": "Harbour Museum, 10:00 to 17:00."}
+        for host in ("guide.example", "blog.example", "harbour-museum.example")
+    ]
+    web, _, llm = make(
+        {},
+        search,
+        [
+            finding("Harbour Museum, 10:00 to 17:00.", confidence="low"),  # not enough alone
+            finding("Harbour Museum, 10:00 to 17:00.", confidence="medium"),
+            finding("Harbour Museum, 10:00 to 17:00."),
+        ],
+    )
+    evidence = web.check(no_site, ON, Ledger())
+    assert [e.source_domain for e in evidence] == ["guide.example", "blog.example"]
+    assert len(llm.sent) == 2
+
+
+def test_a_cancelled_check_stops_spending_and_returns_what_it_has() -> None:
+    web, sent, llm = make(
+        {"https://harbour-museum.example/": OWN_PAGE},
+        [{"url": "https://guide.example/harbour", "raw_content": "10:00 to 17:00"}],
+        [finding("Open Tuesday to Sunday, 10:00 to 17:00.", confidence="medium")],
+    )
+    calls = [0]
+
+    def cancelled() -> bool:  # the deadline passes after the first extraction
+        calls[0] += 1
+        return len(llm.sent) >= 1
+
+    evidence = web.check(PLACE, ON, Ledger(), cancelled=cancelled)
+    assert len(evidence) == 1 and len(llm.sent) == 1 and calls[0] > 0
+    assert not any(r.url.host == "api.tavily.com" for r in sent)
+
+
+def test_a_long_page_is_cut_to_its_top_and_the_parts_about_hours() -> None:
+    filler = "Lorem ipsum dolor sit amet. " * 400  # about 11,000 characters of nothing
+    hours = "Harbour Museum opens 10:00 and closes at 17:00 every day but Monday."
+    page = f"Welcome! {filler}{hours} {filler}Ouvert de 9h à 18h. {filler}"
+    focused = focus_text(page, "harbour museum")
+    assert len(focused) <= 6000 + 20
+    assert focused.startswith("Welcome!")
+    assert hours in focused and "Ouvert de 9h à 18h." in focused
+    assert focus_text("Short page, 10:00.", "x") == "Short page, 10:00."
+
+
+def test_a_long_page_keeps_mentions_of_the_place_without_times() -> None:
+    filler = "Lorem ipsum dolor sit amet. " * 400
+    news = "The Harbour Museum has closed its doors for good."
+    focused = focus_text(f"{filler}{news}{filler}", "Harbour Museum")
+    assert news in focused

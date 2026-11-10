@@ -27,6 +27,18 @@ class PlaceHours:
     exceptions: list[ExceptionRow] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class PlaceIdentity:
+    id: str
+    name: str
+    lat: float
+    lon: float
+    city: str  # the city's name
+    country: str  # ISO 3166-1 alpha-2
+    website: str | None
+    address: str | None
+
+
 class PlaceRepository:
     def __init__(self, conn: psycopg.Connection[Any], embedder: QueryEmbedder | None = None):
         self.conn = conn
@@ -142,6 +154,21 @@ class PlaceRepository:
             span = None if closed else TimeSpan(opens, closes, crosses)
             result.setdefault(pid, PlaceHours()).exceptions.append(ExceptionRow(day, span))
         return result
+
+    def identities(self, place_ids: Sequence[str]) -> dict[str, PlaceIdentity]:
+        """What a live check needs to find each place on the web: its city, country and own site.
+        The address is OSM's `addr:full`, else street and house number as tagged, in no
+        particular country's order."""
+        rows = self.conn.execute(
+            "SELECT p.id::text, p.name, ST_Y(p.location::geometry), ST_X(p.location::geometry),"
+            " c.name, c.country,"
+            " coalesce(p.osm_tags->>'website', p.osm_tags->>'contact:website', p.osm_tags->>'url'),"
+            " coalesce(p.osm_tags->>'addr:full', nullif(concat_ws(', ',"
+            "   p.osm_tags->>'addr:street', p.osm_tags->>'addr:housenumber'), ''))"
+            " FROM places p JOIN cities c ON c.id = p.city_id WHERE p.id = ANY(%s::uuid[])",
+            (list(place_ids),),
+        ).fetchall()
+        return {r[0]: PlaceIdentity(*r) for r in rows}
 
     def travel_seconds(
         self, place_ids: Sequence[str], mode: str = "walk"

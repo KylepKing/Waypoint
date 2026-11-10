@@ -9,6 +9,7 @@ Providers take any place in any city or country: a name, coordinates, the city a
 code, and the place's own website if known. Nothing here assumes a region or a language.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal, Protocol
@@ -50,13 +51,24 @@ class ProviderNotConfigured(RuntimeError):
     """The configured provider can't run (no API key, unknown search backend)."""
 
 
+Cancelled = Callable[[], bool]  # true once the result is no longer wanted (the run's deadline)
+
+
+def never() -> bool:
+    return False
+
+
 class VerificationProvider(Protocol):
     @property
     def name(self) -> str: ...
 
-    def check(self, place: PlaceToCheck, on: date, ledger: Ledger) -> list[Evidence]:
+    def check(
+        self, place: PlaceToCheck, on: date, ledger: Ledger, cancelled: Cancelled = never
+    ) -> list[Evidence]:
         """What this provider can find about `place`, as of `on`. Empty when it finds nothing.
-        Raises ProviderUnavailable when its service fails; LLM spend goes on `ledger`."""
+        Raises ProviderUnavailable when its service fails; LLM spend goes on `ledger`. A provider
+        that makes several calls checks `cancelled` before each, and stops (returning what it has)
+        once it's true, so nothing is spent on a result that will be thrown away."""
         ...
 
 

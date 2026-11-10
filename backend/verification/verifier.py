@@ -4,7 +4,8 @@
 
 - Concurrency cap (VERIFY_CONCURRENCY, 5): places are checked in parallel threads.
 - Cache by provider, place and date, for VERIFY_CACHE_TTL_SECONDS (a few hours), in memory: one
-  Verifier per worker process, so every job shares it. Empty results are cached too.
+  EvidenceCache (and breaker) per worker process, shared by every job's Verifier. Empty results
+  are cached too.
 - A circuit breaker per provider: a failing provider is skipped entirely, at once, until it resets.
 - A deadline for the whole run: places not checked by then are reported unverified, never awaited.
 
@@ -47,12 +48,7 @@ class Verifier:
     provider: VerificationProvider
     breaker: CircuitBreaker = field(default_factory=CircuitBreaker.from_settings)
     concurrency: int = field(default_factory=lambda: get_settings().verify_concurrency)
-    ttl_seconds: float = field(default_factory=lambda: get_settings().verify_cache_ttl_seconds)
-    clock: Callable[[], float] = time.monotonic
-    _cache: dict[tuple[str, str, date], tuple[float, list[Evidence]]] = field(
-        default_factory=dict, init=False, repr=False
-    )
-    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    cache: "EvidenceCache" = field(default_factory=lambda: EvidenceCache())
 
     def run(
         self,
@@ -69,7 +65,10 @@ class Verifier:
                 {}, tuple(p.place_id for p in places), f"{self.provider.name} is failing"
             )
         found: dict[str, list[Evidence]] = {}
-        stop = threading.Event()  # the breaker opened, or the trip's budget ran out
+        # Set when the breaker opens, the trip's budget runs out or the deadline passes. Checks
+        # already running see it too (`cancelled`) and stop spending: their result would be
+        # thrown away.
+        stop = threading.Event()
 
         def one(place: PlaceToCheck) -> None:
             if stop.is_set():
@@ -82,7 +81,7 @@ class Verifier:
                 stop.set()
                 return
             try:
-                evidence = self.provider.check(place, on, ledger)
+                evidence = self.provider.check(place, on, ledger, cancelled=stop.is_set)
             except ProviderUnavailable as exc:
                 logger.warning("%s failed for %s: %s", self.provider.name, place.name, exc)
                 self.breaker.failed()
@@ -91,6 +90,8 @@ class Verifier:
                 stop.set()
                 return
             self.breaker.succeeded()
+            if stop.is_set():
+                return  # cut short: partial evidence is neither cached nor reported
             self._store(place.place_id, on, evidence)
             found[place.place_id] = evidence
 
@@ -104,15 +105,35 @@ class Verifier:
         return VerificationRun(checked, unverified)
 
     def _cached(self, place_id: str, on: date) -> list[Evidence] | None:
+        return self.cache.get((self.provider.name, place_id, on))
+
+    def _store(self, place_id: str, on: date, evidence: list[Evidence]) -> None:
+        self.cache.put((self.provider.name, place_id, on), evidence)
+
+
+@dataclass
+class EvidenceCache:
+    """Evidence by provider, place and date, kept for `ttl_seconds`. Thread-safe, so one per
+    worker process can back every trip's Verifier (each trip builds its own provider, so its model
+    calls are recorded against that trip)."""
+
+    ttl_seconds: float = field(default_factory=lambda: get_settings().verify_cache_ttl_seconds)
+    clock: Callable[[], float] = time.monotonic
+    _entries: dict[tuple[str, str, date], tuple[float, list[Evidence]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+
+    def get(self, key: tuple[str, str, date]) -> list[Evidence] | None:
         with self._lock:
-            hit = self._cache.get((self.provider.name, place_id, on))
+            hit = self._entries.get(key)
         if hit is None or self.clock() - hit[0] > self.ttl_seconds:
             return None
         return hit[1]
 
-    def _store(self, place_id: str, on: date, evidence: list[Evidence]) -> None:
+    def put(self, key: tuple[str, str, date], evidence: list[Evidence]) -> None:
         with self._lock:
-            self._cache[(self.provider.name, place_id, on)] = (self.clock(), evidence)
+            self._entries[key] = (self.clock(), evidence)
 
 
 def provider_from_settings(llm: ChatClient) -> VerificationProvider:

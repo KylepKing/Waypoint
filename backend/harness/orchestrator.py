@@ -1,6 +1,10 @@
 """Stage sequencing: a plain-English request to a solved, explained itinerary (spec: Phase 6).
 
-    parse -> resolve city and named places -> retrieve and solve (agent loop) -> explain
+    parse -> resolve city and named places -> retrieve, verify and solve (agent loop) -> explain
+
+Verification (backend/harness/verify.py) runs before every solve, on the stops not yet checked,
+so the solver reads hours that include corroborated closures and changes. Each planned stop ends
+up verified, flagged ("may be closed", "hours may have changed") or unverified.
 
 Each stage records an event; the harness, not the stages, decides what happens when one fails:
 
@@ -13,6 +17,8 @@ Each stage records an event; the harness, not the stages, decides what happens w
   each step in the explanation; the plan stays full
 - OSRM is down (or its breaker open): walking times are estimated from straight-line distance,
   the trip is degraded, and the explanation says the times are estimates
+- verification can't check some planned stops (not configured, provider down or its breaker open,
+  out of time, the trip's cap): those stops are unverified and the trip is degraded
 - the explanation call fails: a plain template explanation, so the plan still goes out
 
 Per-stage time budget: given the job's `time_budget_seconds`, the agent loop gets what is left
@@ -49,6 +55,7 @@ from backend.harness import prompts, relax
 from backend.harness.constraints import ClarificationNeeded, TripConstraints, parse_request
 from backend.harness.loop import LoopResult, run_loop
 from backend.harness.tools import TripState, solve_itinerary, summarize
+from backend.harness.verify import StopCheck, VerifyStage
 from backend.llm.gateway import BudgetExceeded, ChatClient, Ledger, LLMUnavailable
 from backend.retrieval.queries import PlaceHit, PlaceQuery
 from backend.retrieval.repository import PlaceRepository
@@ -65,6 +72,7 @@ Fallback = Literal[
     "relaxed",  # an infeasible plan was relaxed until it fit
     "routing",  # the greedy scheduler stood in for the routing solver
     "travel_times",  # OSRM unavailable: estimated walking times
+    "verification",  # some planned stops couldn't be checked live
     "database",  # the database failed after a plan existed
     "explanation",  # template instead of the model's explanation
     "basic",  # basic mode
@@ -96,6 +104,7 @@ class TripOutcome:
     result: SolveResult | None = None
     names: dict[str, str] = field(default_factory=dict)
     reasons: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    checks: dict[str, StopCheck] = field(default_factory=dict)  # planned stop id -> verification
     explanation: str | None = None
     events: list[tuple[str, str]] = field(default_factory=list)  # (stage, what happened)
     ledger: Ledger = field(default_factory=Ledger)
@@ -135,7 +144,10 @@ def plan_request(
     on_event: Callable[[str, str], object] | None = None,
     time_budget_seconds: float | None = None,
     now: Callable[[], float] = clock.monotonic,
+    verification: VerifyStage | None = None,
 ) -> TripOutcome:
+    """`verification` None leaves the layer out entirely (stops are not verified, nothing is
+    degraded for it): for tests and evaluation arms. The worker always passes one."""
     budget = _Budget(None if time_budget_seconds is None else now() + time_budget_seconds, now)
     outcome = TripOutcome(request, ledger=Ledger(cap_usd=max_cost_usd), on_event=on_event)
     outcome.prompt_versions = {
@@ -165,6 +177,12 @@ def plan_request(
         state = _resolve(outcome, repo, ensure_travel_times, chain_options)
         if state is None:
             return outcome
+        if verification is not None:
+            stage = verification
+            reserve = get_settings().stage_reserve_seconds
+            state.before_solve = lambda s: stage.before_solve(
+                s, outcome.ledger, max(0.0, budget.left() - reserve), outcome.event
+            )
         missing = _resolve_named_places(state, constraints)
         if missing:
             outcome.event("retrieved", f"couldn't find named places: {', '.join(missing)}")
@@ -191,6 +209,11 @@ def plan_request(
             "the routing service is unavailable; walking times are estimated from distance",
             "travel_times",
         )
+    if verification is not None:
+        planned = {s.place_id for d in state.result.days for s in d.stops}
+        outcome.checks = verification.stop_checks(planned)
+        if (reason := verification.degraded_reason(planned)) is not None:
+            outcome.degrade(reason, "verification")
     outcome.status = "planned" if state.result.status in ("optimal", "feasible") else "infeasible"
     outcome.event("solved", f"{state.result.status} via {state.result.solver}")
 
@@ -420,6 +443,7 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
         "relaxed_to_fit": outcome.relaxed,
         "walking_times": "estimated" if estimated else "real",
         "prices_known": False,
+        "live_checks": _live_checks(outcome),
     }
     if not budget.room_for_a_call():
         outcome.event("degraded", f"explanation skipped: {budget.left():.0f}s left")
@@ -449,9 +473,40 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
             if estimated
             else "the walking times between them are real"
         )
+        checks = _live_checks(outcome)
+        flagged = [*checks["may_be_closed"], *checks["hours_may_have_changed"]]
+        warnings = (
+            f" Some sources suggest these may be closed or have new hours, so check before you"
+            f" go: {', '.join(flagged)}."
+            if flagged
+            else ""
+        )
+        if checks["not_checked"]:
+            warnings += (
+                f" We couldn't check these stops' hours live: {', '.join(checks['not_checked'])}."
+            )
         return (
             f"Your {outcome.constraints.nights}-night plan is ready: every stop fits its opening "
             f"hours and {walking}. Prices for the stops are "
-            f"unknown, so the budget covers the hotel only.{given_up}"
+            f"unknown, so the budget covers the hotel only.{warnings}{given_up}"
         )
     return f"No plan fits as asked: {outcome.result.binding_constraint}.{given_up}"
+
+
+def _live_checks(outcome: TripOutcome) -> dict[str, list[str]]:
+    """The planned stops by what live verification found, by name."""
+    checks: dict[str, list[str]] = {
+        "verified": [],
+        "may_be_closed": [],
+        "hours_may_have_changed": [],
+        "not_checked": [],
+    }
+    for pid, check in sorted(outcome.checks.items(), key=lambda kv: outcome.names.get(kv[0], "")):
+        name = outcome.names.get(pid, pid)
+        if check.flag is not None:
+            checks[check.flag].append(name)
+        elif check.verified:
+            checks["verified"].append(name)
+        elif not check.checked:
+            checks["not_checked"].append(name)
+    return checks

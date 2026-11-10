@@ -23,10 +23,12 @@ from backend.llm.extraction import Finding, HourWindow
 from backend.llm.gateway import Ledger
 from backend.names import name_score
 from backend.verification.providers.base import (
+    Cancelled,
     Evidence,
     PlaceToCheck,
     ProviderUnavailable,
     domain_of,
+    never,
 )
 
 SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
@@ -52,7 +54,9 @@ class PlacesProvider:
     )
     name: str = "places"
 
-    def check(self, place: PlaceToCheck, on: date, ledger: Ledger) -> list[Evidence]:
+    def check(
+        self, place: PlaceToCheck, on: date, ledger: Ledger, cancelled: Cancelled = never
+    ) -> list[Evidence]:
         body = {
             "textQuery": f"{place.name}, {place.city}",
             "locationBias": {

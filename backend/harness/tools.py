@@ -5,8 +5,9 @@ everything the model reads costs tokens, so results carry ids, names and the few
 needs to decide its next step, not whole records. A handler error goes back to the model as a
 tool result, so it can correct itself; it never ends the trip.
 
-Registered now: search_places, get_place_details, solve_itinerary. verify_places (Phase 8) and
-build_links (Phase 9) join the registry when those layers exist.
+Registered now: search_places, get_place_details, solve_itinerary. Verification isn't a tool the
+agent chooses to call: it runs before every solve (TripState.before_solve), so no plan is ever
+solved on unchecked hours. build_links (Phase 9) joins the registry when that layer exists.
 """
 
 import dataclasses
@@ -48,6 +49,8 @@ class TripState:
     solver_input: SolverInput | None = None
     result: SolveResult | None = None
     solves: int = 0
+    # Runs before every solve: the verification stage (backend/harness/verify.py), when wired.
+    before_solve: Callable[["TripState"], object] | None = None
 
     def add(self, hits: Sequence[PlaceHit]) -> None:
         for hit in hits:
@@ -219,6 +222,8 @@ def solve_itinerary(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
         return {"error": "no hotels in the pool yet: search for lodging first"}
     if not state.stops:
         return {"error": "no places to visit in the pool yet: search first"}
+    if state.before_solve is not None:
+        state.before_solve(state)
     c = state.constraints
     stops = [h for h in state.stops.values() if h.id not in state.avoid]
     request = TripRequestParts(

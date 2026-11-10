@@ -182,7 +182,8 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID) -> list[TripDayView]:
                 " h.id AS h_id, h.name AS h_name, h.category AS h_category,"
                 " ST_Y(h.location::geometry) AS h_lat, ST_X(h.location::geometry) AS h_lon,"
                 " s.sequence, s.arrival, s.departure, s.travel_minutes_from_previous, s.meal,"
-                " s.verified, p.id AS p_id, p.name AS p_name, p.category AS p_category,"
+                " s.verified, s.flag, s.flag_sources,"
+                " p.id AS p_id, p.name AS p_name, p.category AS p_category,"
                 " ST_Y(p.location::geometry) AS p_lat, ST_X(p.location::geometry) AS p_lon"
                 " FROM trip_days d"
                 " LEFT JOIN places h ON h.id = d.hotel_place_id"
@@ -210,6 +211,8 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID) -> list[TripDayView]:
                     travel_minutes_from_previous=r.travel_minutes_from_previous,
                     meal=r.meal,
                     verified=r.verified,
+                    flag=r.flag,
+                    flag_sources=r.flag_sources,
                 )
             )
     return list(days.values())

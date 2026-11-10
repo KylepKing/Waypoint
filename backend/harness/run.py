@@ -26,11 +26,14 @@ def main(argv: list[str] | None = None) -> int:
 
     from backend.db.session import sync_database_url
     from backend.harness.orchestrator import plan_request
+    from backend.harness.verify import VerifyStage
     from backend.llm.gateway import Gateway
     from backend.pipeline.matrix import ensure_walking_times
     from backend.retrieval.queries import local_embedder
     from backend.retrieval.repository import PlaceRepository
+    from backend.verification.verifier import EvidenceCache
 
+    llm = Gateway()
     with psycopg.connect(sync_database_url()) as conn:
 
         def ensure(ids: object) -> None:
@@ -39,11 +42,12 @@ def main(argv: list[str] | None = None) -> int:
 
         outcome = plan_request(
             args.request,
-            Gateway(),
+            llm,
             PlaceRepository(conn, local_embedder()),
             ensure,
             today=args.today,
             max_cost_usd=args.max_cost_usd,
+            verification=VerifyStage.from_settings(llm, breakers={}, cache=EvidenceCache()),
         )
 
     print(f"\nstatus: {outcome.status} ({outcome.mode})")
@@ -58,9 +62,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n{day.date:%a %b %d}  ({day.travel_minutes} min walking)")
             for s in day.stops:
                 meal = f"  [{s.meal}]" if s.meal else ""
+                check = outcome.checks.get(s.place_id)
+                status = (
+                    f"  ! {check.flag}"
+                    if check and check.flag
+                    else "  (verified)"
+                    if check and check.verified
+                    else ""
+                )
                 print(
                     f"  {clock(s.arrival):%H:%M}-{clock(s.departure):%H:%M}  "
-                    f"{names.get(s.place_id, s.place_id)}{meal}"
+                    f"{names.get(s.place_id, s.place_id)}{meal}{status}"
                 )
     if outcome.explanation:
         print(f"\n{outcome.explanation}")

@@ -22,3 +22,30 @@ async def test_the_worker_runs_a_job_deferred_by_name(monkeypatch: pytest.Monkey
         await in_memory.configure_task(PLAN_TRIP).defer_async(trip_id="trip-1")
         await in_memory.run_worker_async(queues=[TRIPS_QUEUE], wait=False)
     assert seen == ["trip-1"]
+
+
+def test_recording_llm_records_each_call_once_across_threads() -> None:
+    """Verification calls the model from several threads on one ledger."""
+    import threading
+
+    from backend.jobs.tasks import RecordingLLM
+    from backend.llm.gateway import Ledger
+    from tests.harness.fake_llm import FakeLLM, text
+
+    recorded: list[object] = []
+    llm = RecordingLLM(FakeLLM([text("ok")] * 40), recorded.append)
+    ledger = Ledger()
+    barrier = threading.Barrier(8)
+
+    def call() -> None:
+        barrier.wait()
+        for _ in range(5):
+            llm.chat(ledger=ledger, model="m", messages=[], purpose="extract")
+
+    threads = [threading.Thread(target=call) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(ledger.calls) == 40
+    assert len(recorded) == 40 and len({id(c) for c in recorded}) == 40

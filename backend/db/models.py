@@ -336,7 +336,12 @@ class TripDay(Base):
 
 class TripStop(Base):
     __tablename__ = "trip_stops"
-    __table_args__ = (UniqueConstraint("day_id", "sequence"),)
+    __table_args__ = (
+        UniqueConstraint("day_id", "sequence"),
+        CheckConstraint(
+            "flag IS NULL OR flag IN ('may_be_closed', 'hours_may_have_changed')", "flag"
+        ),
+    )
 
     id: Mapped[uuid.UUID] = uuid_pk()
     day_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("trip_days.id", ondelete="CASCADE"))
@@ -347,6 +352,10 @@ class TripStop(Base):
     travel_minutes_from_previous: Mapped[int | None] = mapped_column(Integer)
     verified: Mapped[bool] = mapped_column(server_default="false")
     meal: Mapped[str | None] = mapped_column(Text)  # not in the spec: the meal slot a stop fills
+    # Not in the spec: verification's warning about this stop, as a code the interface words, and
+    # the URLs behind it.
+    flag: Mapped[str | None] = mapped_column(Text)
+    flag_sources: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
 
 
 class TripEvent(Base):
