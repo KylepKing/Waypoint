@@ -241,10 +241,17 @@ Suggested split (one PR each; numbered 8.x so they don't clash with the spec's P
   http(s) URLs resolving to public addresses, redirects included), `NoopProvider`. `Verifier` adds
   the concurrency cap, a per-process cache by provider, place and date with a TTL, a breaker and
   a run deadline; places it couldn't check come back as `unverified`. `provider_from_settings`
-  raises `ProviderNotConfigured` without the needed key. **No provider key is set in `.env` yet.**
-- **8.3** `verification/reconciler.py`: bounded blast radius (only status or hours of places already
-  in the candidate set), corroboration before dropping a place, `opening_hours_exceptions` rows,
-  every finding logged to `verifications`.
+  raises `ProviderNotConfigured` without the needed key. `.env` uses `VERIFICATION_PROVIDER=web`
+  with Tavily (key set); a Google Places key is still being obtained.
+- **8.3 (done in its PR)** `reconcile(conn, evidence, candidates=, dates=) -> Reconciliation`:
+  evidence for places outside the candidate set or the DB is rejected unlogged; every other
+  finding goes to `verifications` with `applied`. High-confidence own-site evidence decides alone;
+  otherwise a closure or new hours need two non-low sources on different domains, uncontested by
+  an independent "open". Applied changes are `opening_hours_exceptions` rows (source
+  `verification`) on the trip dates only; new hours touch only the weekdays they list. Weaker
+  evidence is a flag code (`may_be_closed`, `hours_may_have_changed`) with source URLs. Per place
+  state: closed / changed / verified / flagged / unconfirmed. `PlaceRepository.hours` now keeps
+  only the most trusted source per date (manual > verification > osm).
 - **8.4** Wire it into the harness between retrieval and solving (`verify_places` tool or stage),
   stops marked verified or flagged, the `verification` fallback, and the Phase 7 criterion test.
 
