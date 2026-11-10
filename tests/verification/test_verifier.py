@@ -22,7 +22,7 @@ from backend.verification.providers.base import (
 from backend.verification.providers.noop import NoopProvider
 from backend.verification.providers.places import PlacesProvider
 from backend.verification.providers.web import WebProvider
-from backend.verification.verifier import Verifier, provider_from_settings
+from backend.verification.verifier import EvidenceCache, Verifier, provider_from_settings
 from tests.harness.fake_llm import FakeLLM
 
 ON = date(2031, 6, 4)
@@ -62,7 +62,7 @@ class FakeProvider:
 
 def verifier(provider: FakeProvider, **kw: object) -> Verifier:
     breaker = kw.pop("breaker", CircuitBreaker(threshold=3, reset_seconds=60))
-    return Verifier(provider, breaker=breaker, concurrency=5, ttl_seconds=3600, **kw)  # type: ignore[arg-type]
+    return Verifier(provider, breaker=breaker, concurrency=5, **kw)  # type: ignore[arg-type]
 
 
 def test_checks_every_place_at_most_five_at_once() -> None:
@@ -75,7 +75,7 @@ def test_checks_every_place_at_most_five_at_once() -> None:
 def test_results_are_cached_by_place_and_date_until_the_ttl() -> None:
     now = [0.0]
     provider = FakeProvider()
-    v = verifier(provider, clock=lambda: now[0])
+    v = verifier(provider, cache=EvidenceCache(3600, lambda: now[0]))
     v.run(PLACES[:2], on=ON, ledger=Ledger())
     v.run(PLACES[:2], on=ON, ledger=Ledger())
     assert len(provider.calls) == 2  # second run served from the cache
@@ -89,9 +89,7 @@ def test_results_are_cached_by_place_and_date_until_the_ttl() -> None:
 def test_failed_places_are_unverified_and_the_breaker_stops_the_rest() -> None:
     provider = FakeProvider(fail={p.place_id for p in PLACES})
     breaker = CircuitBreaker(threshold=3, reset_seconds=60)
-    run = Verifier(provider, breaker=breaker, concurrency=1, ttl_seconds=60).run(
-        PLACES, on=ON, ledger=Ledger()
-    )
+    run = Verifier(provider, breaker=breaker, concurrency=1).run(PLACES, on=ON, ledger=Ledger())
     assert run.evidence == {} and set(run.unverified) == {p.place_id for p in PLACES}
     assert len(provider.calls) == 3  # three failures opened the breaker; the rest were skipped
     again = Verifier(provider, breaker=breaker, concurrency=1).run(PLACES, on=ON, ledger=Ledger())

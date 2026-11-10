@@ -76,7 +76,7 @@ def test_request_to_explained_itinerary(
     assert outcome.prompt_versions == {
         "parse": "parse@v1",
         "agent": "agent@v1",
-        "explain": "explain@v4",
+        "explain": "explain@v5",
         "basic": "basic@v1",
     }
     # 6 calls, each charged $0.01 by the fake

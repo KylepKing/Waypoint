@@ -123,9 +123,11 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
             ).fetchone()
             assert day_row is not None
             for sequence, stop in enumerate(day.stops, start=1):
+                check = outcome.checks.get(stop.place_id)
                 conn.execute(
                     "INSERT INTO trip_stops (day_id, place_id, sequence, arrival, departure,"
-                    " travel_minutes_from_previous, meal) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    " travel_minutes_from_previous, meal, verified, flag, flag_sources)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         day_row[0],
                         stop.place_id,
@@ -134,6 +136,9 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
                         clock(stop.departure),
                         stop.travel_minutes_from_previous,
                         stop.meal,
+                        check is not None and check.verified,
+                        None if check is None else check.flag,
+                        json.dumps([] if check is None or check.flag is None else check.sources),
                     ),
                 )
         _notify(conn, trip_id)

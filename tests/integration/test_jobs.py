@@ -94,7 +94,7 @@ async def test_queued_trip_to_saved_plan(
     assert (saved["status"], saved["outcome"], saved["mode"]) == ("done", "planned", "full")
     assert saved["has_city"] and saved["finished"] and saved["attempts"] == 1
     assert saved["explanation"] == "Two days of jazz and history."
-    assert saved["prompt_versions"]["explain"] == "explain@v4"
+    assert saved["prompt_versions"]["explain"] == "explain@v5"
     assert events(conn, trip_id) == [
         (1, "parsed"),
         (2, "retrieved"),
@@ -270,3 +270,33 @@ async def test_deferring_by_name_queues_a_procrastinate_job(database_url: str) -
         ).fetchone()
         db.execute("DELETE FROM procrastinate_jobs WHERE id = %s", (job_id,))
     assert row == (PLAN_TRIP, "trips", trip_id)
+
+
+async def test_saved_stops_carry_what_verification_found(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    from backend.llm.extraction import Finding
+    from tests.integration.test_verification_stage import FakeProvider, stage
+
+    rumour = Finding(status="permanently_closed", confidence="medium", evidence_quote="Closed?")
+    provider = FakeProvider({"Blue Note Cellar": [(rumour, "forum.example", "web")]})
+    trip_id = queue(conn)
+    await run_trip(
+        trip_id,
+        planner(conn, FakeLLM(list(PLANNED)), verification=lambda llm: stage(provider)),
+    )
+    assert trip(conn, trip_id)["mode"] == "full"
+    assert (2, "verified") in events(conn, trip_id)
+    stops = conn.execute(
+        "SELECT p.name, s.verified, s.flag, s.flag_sources FROM trip_stops s"
+        " JOIN trip_days d ON d.id = s.day_id JOIN places p ON p.id = s.place_id"
+        " WHERE d.trip_id = %s",
+        (trip_id,),
+    ).fetchall()
+    by_name = {name: (verified, flag, sources) for name, verified, flag, sources in stops}
+    assert by_name.pop("Blue Note Cellar") == (
+        False,
+        "may_be_closed",
+        ["https://forum.example/Blue Note Cellar"],
+    )
+    assert by_name and all(v == (True, None, []) for v in by_name.values())

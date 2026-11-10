@@ -14,9 +14,10 @@ already degrades rather than raising for the failures it expects.
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import lru_cache
 from typing import Any
@@ -26,6 +27,7 @@ import psycopg
 from backend.config import get_settings
 from backend.db.session import sync_database_url
 from backend.harness.orchestrator import plan_request
+from backend.harness.verify import VerifyStage
 from backend.jobs import store
 from backend.jobs.app import PLAN_TRIP, TRIPS_QUEUE, app
 from backend.llm.gateway import CallRecord, ChatClient, ChatResult, Gateway, Ledger
@@ -50,6 +52,8 @@ class Planner:
     monthly_budget_usd: float
     timeout_seconds: float
     today: Callable[[], date] = lambda: datetime.now(UTC).date()
+    # A verification stage for one trip, given its recording model client. None: no verification.
+    verification: Callable[[ChatClient], VerifyStage] | None = None
 
 
 @app.task(name=PLAN_TRIP, queue=TRIPS_QUEUE)
@@ -98,6 +102,7 @@ def plan_once(trip_id: str, planner: Planner) -> None:
                 on_event=lambda stage, detail: store.record_event(db, trip_id, stage, detail),
                 # A little under the job's own timeout, so the harness degrades before it fires.
                 time_budget_seconds=planner.timeout_seconds * 0.9,
+                verification=None if planner.verification is None else planner.verification(llm),
             )
         if outcome.status == "failed":
             reason = outcome.events[-1][1] if outcome.events else "planning failed"
@@ -106,21 +111,29 @@ def plan_once(trip_id: str, planner: Planner) -> None:
             logger.warning("trip %s finished after it was marked failed; result dropped", trip_id)
 
 
-@dataclass(frozen=True)
+@dataclass
 class RecordingLLM:
     """Writes each model call as soon as it returns, so the month's spend is current for every
-    other job, and a trip that crashes or times out still has its calls counted."""
+    other job, and a trip that crashes or times out still has its calls counted.
+
+    Verification calls the model from several threads at once, all on the trip's one ledger, so
+    each call made through here is recorded exactly once, by whichever thread sees it first."""
 
     inner: ChatClient
     record: Callable[[CallRecord], None]
+    _recorded: set[int] = field(default_factory=set, init=False, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def chat(self, *, ledger: Ledger, **kwargs: Any) -> ChatResult:
         before = len(ledger.calls)
         try:
             return self.inner.chat(ledger=ledger, **kwargs)
         finally:
-            for call in ledger.calls[before:]:
-                self.record(call)
+            with self._lock:
+                for call in ledger.calls[before:]:
+                    if id(call) not in self._recorded:
+                        self._recorded.add(id(call))
+                        self.record(call)
 
 
 def _fail(trip_id: str, reason: str, planner: Planner) -> None:
@@ -137,10 +150,15 @@ def _planner() -> Planner:
     from backend.breaker import CircuitBreaker
     from backend.pipeline.matrix import ensure_walking_times
     from backend.retrieval.queries import local_embedder
+    from backend.verification.verifier import EvidenceCache
 
     settings = get_settings()
     # one per router (walking graph)
     osrm_breakers: defaultdict[str, CircuitBreaker] = defaultdict(CircuitBreaker.from_settings)
+    # Verification: one breaker per provider and one evidence cache, shared by every trip; each
+    # trip gets its own provider, built on its recording client.
+    verify_breakers: dict[str, CircuitBreaker] = {}
+    evidence = EvidenceCache()
 
     def osrm(conn: psycopg.Connection[Any]) -> Callable[[Sequence[str]], None]:
         def ensure(ids: Sequence[str]) -> None:
@@ -160,4 +178,7 @@ def _planner() -> Planner:
         trip_budget_usd=settings.llm_trip_budget_usd,
         monthly_budget_usd=settings.llm_monthly_budget_usd,
         timeout_seconds=settings.job_timeout_seconds,
+        verification=lambda llm: VerifyStage.from_settings(
+            llm, breakers=verify_breakers, cache=evidence
+        ),
     )

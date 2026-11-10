@@ -28,8 +28,8 @@ breaker is ready for verification).
 **First real evaluation:** the `waypoint` arm passed one case (`easy-weekend-solo`) with zero
 violations, $0.1005. The plan was over-packed (§7, pacing).
 
-**Tests:** 394 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
-on every PR and push to `main`. Migrations run to `0006`.
+**Tests:** 483 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
+on every PR and push to `main`. Migrations run to `0007`.
 
 **Spend on the OpenRouter key: $0.505 of the $25 limit** (as of 2026-11-02).
 
@@ -252,8 +252,16 @@ Suggested split (one PR each; numbered 8.x so they don't clash with the spec's P
   evidence is a flag code (`may_be_closed`, `hours_may_have_changed`) with source URLs. Per place
   state: closed / changed / verified / flagged / unconfirmed. `PlaceRepository.hours` now keeps
   only the most trusted source per date (manual > verification > osm).
-- **8.4** Wire it into the harness between retrieval and solving (`verify_places` tool or stage),
-  stops marked verified or flagged, the `verification` fallback, and the Phase 7 criterion test.
+- **8.4 (done in its PR)** `backend/harness/verify.py` `VerifyStage` runs before every solve
+  (`TripState.before_solve`, not an agent tool): it checks the pool's stops not yet checked (named
+  places first, at most `VERIFY_MAX_PLACES`=20 per trip, one round within
+  `VERIFY_DEADLINE_SECONDS`=30 or the trip's remaining budget), then reconciles. Each planned stop
+  gets a `StopCheck` (checked, verified, flag, sources) in `TripOutcome.checks`, saved to
+  `trip_stops.verified/flag/flag_sources` (migration 0007) and returned by the API. A planned stop
+  that couldn't be checked degrades the trip with fallback `verification`. Explain prompt v5 gets
+  `live_checks`. The worker shares one breaker per provider and one `EvidenceCache`; each trip
+  builds its provider on its own `RecordingLLM` (now thread-safe) so extraction spend is recorded.
+  `VERIFICATION_PROVIDER` defaults to `web`. Eval arms pass no stage (verification left out).
 
 Keep it city- and language-agnostic: providers take a place (name, coordinates, city, country), never
 a New Orleans assumption, and dates are evaluated in the place's city timezone. Then decision 9

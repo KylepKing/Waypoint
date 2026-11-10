@@ -52,7 +52,7 @@ class Settings(BaseSettings):
 
     # --- verification (Phase 8) ---
     verification_enabled: bool = True
-    verification_provider: Literal["places", "web", "noop"] = "places"
+    verification_provider: Literal["places", "web", "noop"] = "web"
     google_places_api_key: SecretStr | None = None
     web_search_provider: Literal["tavily", "brave", "exa"] = "tavily"
     tavily_api_key: SecretStr | None = None
@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     verify_timeout_seconds: float = Field(default=5, gt=0)
     verify_cache_ttl_seconds: int = Field(default=14400, ge=0)
     verify_retention_days: int = Field(default=30, gt=0)
+    # Per trip: at most this many stops are checked (each web check is a search plus up to three
+    # cheap-model reads), and one round of checks waits at most this long before solving.
+    verify_max_places: int = Field(default=20, ge=0)
+    verify_deadline_seconds: float = Field(default=30, gt=0)
     circuit_breaker_threshold: int = Field(default=3, gt=0)
     circuit_breaker_reset_seconds: int = Field(default=60, gt=0)
 

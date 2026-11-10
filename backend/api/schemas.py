@@ -52,7 +52,10 @@ class TripStopView(BaseModel):
     departure: time
     travel_minutes_from_previous: int | None
     meal: str | None
-    verified: bool
+    verified: bool  # confirmed open, or its hours corrected, by a live check
+    # A live check's warning, as a code for the interface to word: check before going.
+    flag: Literal["may_be_closed", "hours_may_have_changed"] | None
+    flag_sources: list[str]  # the pages behind the flag
 
 
 class TripDayView(BaseModel):
