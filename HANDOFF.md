@@ -233,9 +233,15 @@ Suggested split (one PR each; numbered 8.x so they don't clash with the spec's P
   schema (plus `instructions_found`), the page framed by a random per-call marker, discard rather
   than repair, and the evidence quote must be in the page. Injection tests in
   `tests/test_extraction.py`; an import-linter contract keeps `backend.llm` away from all data.
-- **8.2** Provider interface + two providers (the spec's places and web options; settings already in
-  `config.py`), with per-provider timeout, concurrency cap, cache by place and date, and a breaker.
-  Tests use fake providers and MockTransport.
+- **8.2 (done in its PR)** `backend/verification/`: `VerificationProvider.check(place, on, ledger)
+  -> list[Evidence]` (finding + source URL, domain and kind: own_site / places_api / web).
+  `PlacesProvider` (Google Places Text Search near the place; same place only within 250 m and a
+  matching name; status and hours mapped directly, no model), `WebProvider` (own site, then Tavily
+  or Brave results, max 3 pages, each through the extractor, one finding per domain; fetches only
+  http(s) URLs resolving to public addresses, redirects included), `NoopProvider`. `Verifier` adds
+  the concurrency cap, a per-process cache by provider, place and date with a TTL, a breaker and
+  a run deadline; places it couldn't check come back as `unverified`. `provider_from_settings`
+  raises `ProviderNotConfigured` without the needed key. **No provider key is set in `.env` yet.**
 - **8.3** `verification/reconciler.py`: bounded blast radius (only status or hours of places already
   in the candidate set), corroboration before dropping a place, `opening_hours_exceptions` rows,
   every finding logged to `verifications`.
