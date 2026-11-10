@@ -158,8 +158,11 @@ primary, `anthropic/claude-haiku-4.5` cheap. 6. React frontend at Phase 9. 7. CA
 the Phase 8 extractor. 9. Currency: destination prices plus the home-currency equivalent; money
 becomes minor units + ISO 4217. Must land before 8b.
 
-**10. Multi-city and multi-country trips — PROPOSED, not decided.** Trips as ordered legs (city,
-dates, hotel each) with estimated transfers. Five open questions need the user's answers. Until then,
+**10. Multi-city and multi-country trips — PROPOSED, questions answered.** Trips as ordered legs
+(city, dates, hotel each), up to 5 legs and 21 nights; unspecified nights → ask, suggesting a split
+by city popularity; ground and air transfers with estimated durations and prices from free sources
+(no Google Flights scraping); a budget per leg, or the planner shares it out; multilingual search is
+a separate decision. Scheduled after decision 9 and Phase 8b. Until then,
 follow its "rules for code written before this lands".
 
 ---
@@ -205,7 +208,7 @@ follow its "rules for code written before this lands".
 | **Opening-hours coverage 31%** | Places with no OSM hours (City Park, many jazz clubs) are never recommended | Phase 8 verification can fill hours |
 | **No prices** in OSM | The budget constrains only the hotel; stop costs are unverified | Decision 9 and a price source |
 | **Pacing** | The first real run: 9–10 stops a day, ~3 h walking on day one, a bar at 9 a.m. | The checker doesn't score it, so pass rates flatter plans. Consider pacing limits and checker rules |
-| **English only** | bge-base-en embeddings, English Wikivoyage, English name rules | Blocks non-English cities; decision 10 open question 5 |
+| **English only** | bge-base-en embeddings, English Wikivoyage, English name rules | Blocks non-English cities; a separate change to decision 2, before the first non-English city |
 | **One evaluation city** | All 30 cases and the relevance set are New Orleans | Add a second city, ideally outside the US |
 | Weak search for generic text | "cocktail bar" nDCG 0.44, "things for kids" 0.62 | OSM-only descriptions give embeddings little |
 | Chain branches crowd results | "beignets and coffee" has 6 repeats in its top 10 | Collapse same-name hits |
