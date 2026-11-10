@@ -129,9 +129,14 @@ class PlaceRepository:
         ):
             row = WeeklyRow(weekday, TimeSpan(opens, closes, crosses), valid_from, valid_to)
             result.setdefault(pid, PlaceHours()).weekly.append(row)
+        # A date can carry exceptions from several sources; only the most trusted one counts
+        # (manual over verification over OSM), so a verified closure isn't unioned with OSM hours.
         for pid, day, closed, opens, closes, crosses in self.conn.execute(
             "SELECT place_id::text, exception_date, is_closed, opens, closes, crosses_midnight"
-            " FROM opening_hours_exceptions WHERE place_id = ANY(%s::uuid[])",
+            " FROM (SELECT *, rank() OVER (PARTITION BY place_id, exception_date"
+            "   ORDER BY array_position(ARRAY['manual', 'verification', 'osm'], source)) AS r"
+            "   FROM opening_hours_exceptions WHERE place_id = ANY(%s::uuid[])) e"
+            " WHERE r = 1",
             (list(place_ids),),
         ):
             span = None if closed else TimeSpan(opens, closes, crosses)
