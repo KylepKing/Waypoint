@@ -68,9 +68,10 @@ After changing `pyproject.toml`/`uv.lock` or app code the running services use:
 `docker compose build api worker`, then `docker compose up -d --no-build api worker` from the main
 checkout (the worker mounts `./data`, which lives only there, not in worktrees).
 
-**The pre-commit hook is currently blocked:** it runs `.venv\Scripts\python.exe` on the host, and
-Smart App Control now refuses it ("Permission denied"). Run the same checks in Docker; PR #28 was
-committed with `--no-verify` once, with the user's OK. Don't skip the hook without asking.
+**The pre-commit hook is sometimes blocked:** it runs `.venv\Scripts\python.exe` on the host, and
+Smart App Control intermittently refuses it ("Permission denied"); a retry later can work. The
+checks it runs pass in Docker too. PR #28 was committed with `--no-verify` once, with the user's
+OK. Don't skip the hook without asking.
 
 ### Useful commands
 ```bash
