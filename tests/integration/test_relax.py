@@ -4,6 +4,7 @@ solver; no real model calls."""
 
 import json
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 import psycopg
@@ -12,6 +13,7 @@ from backend.harness.constraints import TripConstraints
 from backend.harness.orchestrator import plan_request
 from backend.harness.tools import TripState, search_places
 from backend.money import Money
+from backend.rates import RateTable
 from backend.retrieval.repository import PlaceRepository
 from tests.harness.fake_llm import FakeLLM, as_json, text, tools
 from tests.integration.test_orchestrator import PARSED, REQUEST, search
@@ -216,3 +218,19 @@ def test_a_budget_in_another_currency_is_left_out_and_the_plan_degraded(
     assert "budget is in JPY but prices here are in USD" in outcome.failure_reason
     assert outcome.result.binding_constraint is None  # ¥1,000 would never cover $300 a night
     assert explained_facts(llm)["budget_applied"] is False
+
+
+def test_with_rates_a_budget_in_another_currency_is_applied_to_converted_prices(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    # $300 a night at 150 yen to the dollar is ¥45,000: a ¥10,000 budget can't cover it.
+    price(conn, city["Lakeside Inn"], 30_000)
+    price(conn, city["Far Hotel"], 30_000)
+    rates = RateTable(date(2031, 5, 31), {"USD": Decimal(1), "JPY": Decimal(150)})
+    llm = agent_plans({**PARSED, "nights": 1, "budget_amount": 10_000, "budget_currency": "JPY"})
+    outcome = plan_for(conn, llm, rates=rates)
+    assert "currency" not in outcome.fallbacks
+    assert outcome.fx_rate_date == date(2031, 5, 31)
+    assert outcome.status == "infeasible"
+    assert outcome.result.binding_constraint.startswith("budget: ¥35,000 short")
+    assert explained_facts(llm)["prices_converted_at_rates_of"] == "2031-05-31"

@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     # cheap-model reads), and one round of checks waits at most this long before solving.
     verify_max_places: int = Field(default=20, ge=0)
     verify_deadline_seconds: float = Field(default=30, gt=0)
+    # --- exchange rates (decision 9) ---
+    fx_url: str = "https://open.er-api.com/v6/latest/USD"
+    fx_timeout_seconds: float = Field(default=10, gt=0)
+    fx_refresh_hours: float = Field(default=24, gt=0)  # the source updates once a day
+    fx_max_age_days: int = Field(default=7, ge=0)  # older stored rates aren't used
     circuit_breaker_threshold: int = Field(default=3, gt=0)
     circuit_breaker_reset_seconds: int = Field(default=60, gt=0)
 

@@ -20,6 +20,7 @@ from typing import Any
 from backend.harness.constraints import TripConstraints
 from backend.money import Money
 from backend.pipeline.parse_hours import effective_spans
+from backend.rates import RateTable
 from backend.retrieval.candidates import SolverInput, TripRequestParts, build
 from backend.retrieval.queries import Area, PlaceHit, PlaceQuery, merge
 from backend.retrieval.repository import PlaceRepository
@@ -51,6 +52,7 @@ class TripState:
     result: SolveResult | None = None
     solves: int = 0
     currency: str | None = None  # the city's (ISO 4217): what its places' prices are in
+    rates: RateTable | None = None  # exchange rates, when available (decision 9)
     # Runs before every solve: the verification stage (backend/harness/verify.py), when wired.
     before_solve: Callable[["TripState"], object] | None = None
 
@@ -60,11 +62,17 @@ class TripState:
             pool[hit.id] = merge([pool[hit.id]], [hit])[0] if hit.id in pool else hit
 
     def applicable_budget(self) -> Money | None:
-        """The budget, if it's in the currency the prices are in. Converting between currencies
-        needs exchange rates (decision 9.2); until then a budget in another currency is left out
-        of the solve, and the harness says so."""
+        """The budget, if the prices can be compared with it: they're in its currency, or there
+        are rates to convert them. Otherwise it is left out of the solve, and the harness says
+        so."""
         budget = self.constraints.budget
-        return budget if budget is not None and budget.currency == self.currency else None
+        if budget is None or self.currency is None:
+            return None
+        if budget.currency == self.currency:
+            return budget
+        if self.rates is not None and self.rates.can_convert(self.currency, budget.currency):
+            return budget
+        return None
 
     def names(self) -> dict[str, str]:
         return {h.id: h.name for h in [*self.stops.values(), *self.hotels.values()]}
@@ -243,7 +251,10 @@ def solve_itinerary(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
         day_end=c.day_end,
         travelers=c.travelers,
         budget_minor=budget.minor if (budget := state.applicable_budget()) else None,
-        currency=state.currency,
+        # With a budget, the solvers work in its currency (prices converted); else in the city's.
+        currency=budget.currency if budget else state.currency,
+        prices_in=state.currency,
+        rates=state.rates,
         must_include=frozenset(state.must_include),
     )
     solver_input = build(
