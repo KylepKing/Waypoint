@@ -9,6 +9,7 @@ that Babel ships, so any country works without a hand-kept table. Pure: no I/O, 
 use it.
 """
 
+import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -67,13 +68,18 @@ class Money:
         """In major units, at the currency's own precision."""
         return Decimal(self.minor).scaleb(-minor_digits(self.currency))
 
-    def format(self, locale: str = "en") -> str:
-        """For people: "€12.50", "¥1,200", in the reader's locale (a BCP 47 tag; else English)."""
+    def format(self, locale: str = "en", *, whole: bool = False) -> str:
+        """For people: "€12.50", "¥1,200", in the reader's locale (a BCP 47 tag; else English).
+        `whole` rounds to whole units ("$26"), for approximate amounts like a converted price."""
         try:
             loc = Locale.parse(locale.replace("-", "_"))
         except (UnknownLocaleError, ValueError):
             loc = Locale.parse("en")
-        return str(format_currency(self.amount, self.currency, locale=loc))
+        if not whole:
+            return str(format_currency(self.amount, self.currency, locale=loc))
+        pattern = re.sub(r"\.0+", "", str(loc.currency_formats["standard"].pattern).split(";")[0])
+        rounded = self.amount.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+        return str(format_currency(rounded, self.currency, pattern, loc, currency_digits=False))
 
     def __str__(self) -> str:  # for logs and model-facing facts: "12.50 EUR"
         return f"{self.amount} {self.currency}"

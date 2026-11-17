@@ -242,3 +242,77 @@ async def test_an_idle_stream_sends_heartbeats_until_the_trip_ends(
         db.execute("SELECT pg_notify(%s, %s)", (EVENTS_CHANNEL, trip_id))
     rest = [chunk async for chunk in sent]
     assert parse_sse("".join(rest))[-1]["data"]["status"] == "failed"
+
+
+def home_currency_of(database_url: str, trip_id: str) -> Any:
+    with psycopg.connect(database_url) as db:
+        row = db.execute("SELECT home_currency FROM trips WHERE id = %s", (trip_id,)).fetchone()
+    return None if row is None else row[0]
+
+
+async def test_the_home_currency_is_detected_saved_and_remembered(
+    client: httpx.AsyncClient, database_url: str
+) -> None:
+    response = await submit(client, "a weekend in Lakeside", **{"Accept-Language": "en-GB,en"})
+    assert home_currency_of(database_url, response.json()["trip_id"]) == "GBP"
+    assert response.cookies.get("waypoint_home_currency") == "GBP"
+
+    chosen = await client.post(
+        "/trips",
+        json={"request": "three nights in Lakeside", "home_currency": "JPY"},
+        headers={"Accept-Language": "en-GB"},
+    )
+    assert home_currency_of(database_url, chosen.json()["trip_id"]) == "JPY"
+
+    # The remembered choice wins over the browser's language next time.
+    remembered = await client.post(
+        "/trips",
+        json={"request": "a night in Lakeside"},
+        headers={"Accept-Language": "de-DE", "Cookie": "waypoint_home_currency=JPY"},
+    )
+    assert home_currency_of(database_url, remembered.json()["trip_id"]) == "JPY"
+    bad = await client.post("/trips", json={"request": "x", "home_currency": "yen"})
+    assert bad.status_code == 422
+
+
+async def test_prices_show_the_home_equivalent_with_the_rates_source(
+    client: httpx.AsyncClient, database_url: str, lakeside: dict[str, str]
+) -> None:
+    today = date.today()
+    with psycopg.connect(database_url, autocommit=True) as db:
+        db.execute("UPDATE places SET price_minor = 30000 WHERE category = 'hotel'")
+        db.execute(
+            "INSERT INTO exchange_rates (source, rate_date, currency, per_usd)"
+            " VALUES ('exchangerate-api', %s, 'USD', 1), ('exchangerate-api', %s, 'EUR', 0.92)",
+            (today, today),
+        )
+    try:
+        response = await client.post("/trips", json={"request": REQUEST, "home_currency": "EUR"})
+        trip_id = response.json()["trip_id"]
+        await run_trip(trip_id, planner(database_url))
+
+        trip = (await client.get(f"/trips/{trip_id}", headers={"Accept-Language": "en"})).json()
+        price = trip["days"][0]["hotel_price_per_night"]
+        assert price["text"] == "$300.00 (≈ €276)" and price["home"]["currency"] == "EUR"
+        assert trip["rates"] == {
+            "rate_date": str(today),
+            "attribution": "Rates By Exchange Rate API",
+            "attribution_url": "https://www.exchangerate-api.com",
+        }
+        german = (await client.get(f"/trips/{trip_id}", headers={"Accept-Language": "de"})).json()
+        assert german["days"][0]["hotel_price_per_night"]["display"] == "300,00\N{NO-BREAK SPACE}$"
+    finally:
+        with psycopg.connect(database_url, autocommit=True) as db:
+            db.execute("DELETE FROM exchange_rates")
+
+
+async def test_without_a_home_currency_prices_show_alone_and_no_rates_note(
+    client: httpx.AsyncClient, database_url: str, lakeside: dict[str, str]
+) -> None:
+    with psycopg.connect(database_url, autocommit=True) as db:
+        db.execute("UPDATE places SET price_minor = 30000 WHERE category = 'hotel'")
+    trip_id = (await submit(client)).json()["trip_id"]  # no Accept-Language: nothing to go on
+    await run_trip(trip_id, planner(database_url))
+    trip = (await client.get(f"/trips/{trip_id}")).json()
+    assert trip["home_currency"] is None and trip["rates"] is None
+    assert trip["days"][0]["hotel_price_per_night"]["text"] == "$300.00"
