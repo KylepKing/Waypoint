@@ -28,8 +28,8 @@ breaker is ready for verification).
 **First real evaluation:** the `waypoint` arm passed one case (`easy-weekend-solo`) with zero
 violations, $0.1005. The plan was over-packed (§7, pacing).
 
-**Tests:** 539 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
-on every PR and push to `main`. Migrations run to `0009`.
+**Tests:** 553 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
+on every PR and push to `main`. Migrations run to `0010`.
 
 **Spend on the OpenRouter key: $0.505 of the $25 limit** (as of 2026-11-02).
 
@@ -275,7 +275,27 @@ Suggested split (one PR each; numbered 8.x so they don't clash with the spec's P
 
 Keep it city- and language-agnostic: providers take a place (name, coordinates, city, country), never
 a New Orleans assumption, and dates are evaluated in the place's city timezone. Decision 9
-(currency) is done; next Phase 8b (on-demand cities), Phase 9 (frontend) and Phase 10 (results).
+(currency) is done; then Phase 8b (below), Phase 9 (frontend) and Phase 10 (results).
+
+### Phase 8b: on-demand cities (decision 8)
+
+- **8b.1 (done in its PR)** `backend/pipeline/on_demand.py`: `geocode` (Nominatim, settlements
+  only, with the OSM id) -> timezone offline (`timezonefinder`) -> Overpass places and street lines
+  (tries `OVERPASS_URLS` in order: public servers are often at capacity) -> the curated loader,
+  hours parser, tag descriptions, aspects and embeddings. `cities.kind` ('curated' | 'on_demand')
+  and `cities.osm_ref` (migration 0010); no routing graph, so walking times are estimated. CLI:
+  `python -m backend.pipeline.on_demand "Lisbon, Portugal"` (no model calls). The loader's staging
+  tables are now dropped after use, and `build_hours` copes with countries the holidays package
+  lacks. Live check 2026-11-17: Nominatim worked; all three Overpass servers were at capacity.
+- **8b.2** The harness builds an unknown city inside the trip job: geocode the traveler's words,
+  reuse a city with the same `osm_ref`, ask which one when the name is ambiguous, progress events,
+  a time budget for the build, a delayed retry when Overpass is busy. Backfill `osm_ref` for
+  curated cities.
+- **8b.3** Wikivoyage descriptions for on-demand cities via the MediaWiki API (CC BY-SA, keep URLs).
+- **8b.4** Hours for shortlisted places OSM has none for (Phase 8 web provider and extractor),
+  since retrieval only returns places with hours; estimated walking times labeled in the response
+  and the checker. Walking times use the straight-line x 1.3 estimate that already runs for
+  cities without a graph (user decision 2026-11-17, replacing LLM estimates in decision 8).
 
 ---
 

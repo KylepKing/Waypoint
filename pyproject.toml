@@ -40,6 +40,7 @@ pipeline = [
     "scikit-learn>=1.9.1",
     "sentence-transformers>=6.1.0",
     "shapely>=2.2.0",
+    "timezonefinder>=6.5",
     "torch>=2.14.1",
 ]
 

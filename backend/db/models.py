@@ -64,6 +64,7 @@ def one_of(column: str, *values: str) -> str:
 
 class City(Base):
     __tablename__ = "cities"
+    __table_args__ = (CheckConstraint(one_of("kind", "curated", "on_demand"), "kind"),)
 
     id: Mapped[uuid.UUID] = uuid_pk()
     # Not in the spec: a stable key for CLI arguments and the city registry.
@@ -77,6 +78,10 @@ class City(Base):
     # Not in the spec: the OSRM walking graph that covers the city (an extract's name), so its
     # places are routed by the right router. None: no graph, so walking times are estimated.
     routing_graph: Mapped[str | None] = mapped_column(Text)
+    # Not in the spec (decision 8): curated (offline pipeline) or on_demand (built from live OSM
+    # during a request), and the OSM object the city is, so a request in any language finds it.
+    kind: Mapped[str] = mapped_column(Text, server_default="curated")
+    osm_ref: Mapped[str | None] = mapped_column(Text, unique=True)
     bbox: Mapped[Any | None] = mapped_column(Geography("POLYGON", srid=4326, spatial_index=False))
 
 
