@@ -31,6 +31,7 @@ from backend.harness.verify import VerifyStage
 from backend.jobs import store
 from backend.jobs.app import PLAN_TRIP, TRIPS_QUEUE, app
 from backend.llm.gateway import CallRecord, ChatClient, ChatResult, Gateway, Ledger
+from backend.rates import RateTable
 from backend.retrieval.queries import QueryEmbedder
 from backend.retrieval.repository import PlaceRepository
 
@@ -54,6 +55,8 @@ class Planner:
     today: Callable[[], date] = lambda: datetime.now(UTC).date()
     # A verification stage for one trip, given its recording model client. None: no verification.
     verification: Callable[[ChatClient], VerifyStage] | None = None
+    # Today's exchange rates (fetched at most once a day, kept in the database). None: no rates.
+    rates: Callable[[psycopg.Connection[Any]], RateTable | None] | None = None
 
 
 @app.task(name=PLAN_TRIP, queue=TRIPS_QUEUE)
@@ -91,6 +94,12 @@ def plan_once(trip_id: str, planner: Planner) -> None:
             return
 
         llm = RecordingLLM(planner.llm, lambda call: store.record_call(db, trip_id, call))
+        rates = None
+        if planner.rates is not None:
+            try:
+                rates = planner.rates(db)
+            except psycopg.Error:
+                logger.exception("couldn't read exchange rates; planning without them")
         with planner.work_connection() as work:
             outcome = plan_request(
                 request,
@@ -103,6 +112,7 @@ def plan_once(trip_id: str, planner: Planner) -> None:
                 # A little under the job's own timeout, so the harness degrades before it fires.
                 time_budget_seconds=planner.timeout_seconds * 0.9,
                 home_currency=store.home_currency(db, trip_id),
+                rates=rates,
                 verification=None if planner.verification is None else planner.verification(llm),
             )
         if outcome.status == "failed":
@@ -150,6 +160,7 @@ def _planner() -> Planner:
 
     from backend.breaker import CircuitBreaker
     from backend.pipeline.matrix import ensure_walking_times
+    from backend.rates import current_rates, fetch_open_er_api
     from backend.retrieval.queries import local_embedder
     from backend.verification.verifier import EvidenceCache
 
@@ -160,6 +171,7 @@ def _planner() -> Planner:
     # trip gets its own provider, built on its recording client.
     verify_breakers: dict[str, CircuitBreaker] = {}
     evidence = EvidenceCache()
+    fx_breaker = CircuitBreaker.from_settings()
 
     def osrm(conn: psycopg.Connection[Any]) -> Callable[[Sequence[str]], None]:
         def ensure(ids: Sequence[str]) -> None:
@@ -182,4 +194,5 @@ def _planner() -> Planner:
         verification=lambda llm: VerifyStage.from_settings(
             llm, breakers=verify_breakers, cache=evidence
         ),
+        rates=lambda conn: current_rates(conn, fetch_open_er_api, fx_breaker),
     )

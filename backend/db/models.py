@@ -6,6 +6,7 @@ where they occur.
 
 import uuid
 from datetime import date, datetime, time
+from decimal import Decimal
 from typing import Any
 
 from geoalchemy2 import Geography
@@ -305,8 +306,24 @@ class Trip(Base):
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     # Not in the spec: the traveler's own currency (ISO 4217), when known, for showing prices.
     home_currency: Mapped[str | None] = mapped_column(Text)
+    # Not in the spec: the date of the exchange rates the plan converted with, if it converted.
+    fx_rate_date: Mapped[date | None] = mapped_column(Date)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ExchangeRate(Base):
+    """Not in the spec: one currency's units per US dollar on a day, from a daily reference source
+    (backend/rates.py). Never served raw: the source's terms forbid redistribution."""
+
+    __tablename__ = "exchange_rates"
+    __table_args__ = (CheckConstraint("per_usd > 0", "positive"),)
+
+    source: Mapped[str] = mapped_column(Text, primary_key=True)
+    rate_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    currency: Mapped[str] = mapped_column(Text, primary_key=True)  # ISO 4217
+    per_usd: Mapped[Decimal] = mapped_column(Numeric)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class TripConstraints(Base):

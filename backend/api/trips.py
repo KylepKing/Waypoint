@@ -131,6 +131,7 @@ async def get_trip(trip_id: uuid.UUID, session: Session) -> TripView:
         mode=trip.mode,
         failure_reason=trip.failure_reason,
         home_currency=trip.home_currency,
+        fx_rate_date=trip.fx_rate_date,
         fallbacks=trip.fallbacks,
         question=trip.question,
         explanation=trip.explanation,

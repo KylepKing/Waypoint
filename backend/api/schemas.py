@@ -86,6 +86,7 @@ class TripView(BaseModel):
     mode: Literal["full", "degraded", "basic"]
     failure_reason: str | None
     home_currency: str | None  # the traveler's own (ISO 4217), when known
+    fx_rate_date: date | None  # the exchange rates' date, if the plan converted prices
     fallbacks: list[str]  # each stage that fell back: agent, routing, travel_times, basic, ...
     question: str | None
     explanation: str | None  # in basic mode, the notice and the whole (unverified) itinerary

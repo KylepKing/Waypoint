@@ -28,8 +28,8 @@ breaker is ready for verification).
 **First real evaluation:** the `waypoint` arm passed one case (`easy-weekend-solo`) with zero
 violations, $0.1005. The plan was over-packed (§7, pacing).
 
-**Tests:** 505 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
-on every PR and push to `main`. Migrations run to `0008`.
+**Tests:** 522 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
+on every PR and push to `main`. Migrations run to `0009`.
 
 **Spend on the OpenRouter key: $0.505 of the $25 limit** (as of 2026-11-02).
 
@@ -158,8 +158,10 @@ primary, `anthropic/claude-haiku-4.5` cheap. 6. React frontend at Phase 9. 7. CA
 8. Uncovered cities get an on-demand build (Phase 8b); opening hours from OSM, then a web search via
 the Phase 8 extractor. 9. Currency: destination prices plus the home-currency equivalent; money
 becomes minor units + ISO 4217. Must land before 8b. In progress: 9.1 (money model, `backend/money.py`,
-`cities.currency`, budget amount + currency, `currency` fallback) done; 9.2 exchange rates and
-conversion; 9.3 home-currency detection and "€24 (≈ $26)" display. Eval keeps its own USD-cents
+`cities.currency`, budget amount + currency, `currency` fallback) done; 9.2 (`backend/rates.py`,
+`exchange_rates`, daily fetch from ExchangeRate-API, prices converted into the budget's currency,
+`trips.fx_rate_date`) done; 9.3 home-currency detection and "€24 (≈ $26)" display, which must carry
+the "Rates By Exchange Rate API" attribution link. Eval keeps its own USD-cents
 format (dataset and stored plans) until it is migrated separately.
 
 **10. Multi-city and multi-country trips — PROPOSED, questions answered.** Trips as ordered legs

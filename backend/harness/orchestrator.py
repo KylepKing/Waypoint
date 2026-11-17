@@ -19,8 +19,9 @@ Each stage records an event; the harness, not the stages, decides what happens w
   the trip is degraded, and the explanation says the times are estimates
 - verification can't check some planned stops (not configured, provider down or its breaker open,
   out of time, the trip's cap): those stops are unverified and the trip is degraded
-- the budget is in another currency than the city's prices and can't be converted: the plan is
-  made without it and degraded (stage "currency")
+- the budget is in another currency than the city's prices: prices are converted into it with the
+  day's exchange rates (the trip records their date); with no usable rates, the plan is made
+  without the budget and degraded (stage "currency")
 - the explanation call fails: a plain template explanation, so the plan still goes out
 
 Per-stage time budget: given the job's `time_budget_seconds`, the agent loop gets what is left
@@ -59,6 +60,7 @@ from backend.harness.loop import LoopResult, run_loop
 from backend.harness.tools import TripState, solve_itinerary, summarize
 from backend.harness.verify import StopCheck, VerifyStage
 from backend.llm.gateway import BudgetExceeded, ChatClient, Ledger, LLMUnavailable
+from backend.rates import RateTable
 from backend.retrieval.queries import PlaceHit, PlaceQuery
 from backend.retrieval.repository import PlaceRepository
 from backend.solvers import chain
@@ -104,6 +106,7 @@ class TripOutcome:
     constraints: TripConstraints | None = None
     city: str | None = None  # the loaded city's slug, once resolved
     home_currency: str | None = None  # the traveler's (ISO 4217), when known
+    fx_rate_date: date | None = None  # the exchange rates' date, if prices were converted
     question: str | None = None
     result: SolveResult | None = None
     names: dict[str, str] = field(default_factory=dict)
@@ -150,6 +153,7 @@ def plan_request(
     now: Callable[[], float] = clock.monotonic,
     verification: VerifyStage | None = None,
     home_currency: str | None = None,
+    rates: RateTable | None = None,
 ) -> TripOutcome:
     """`verification` None leaves the layer out entirely (stops are not verified, nothing is
     degraded for it): for tests and evaluation arms. The worker always passes one."""
@@ -180,7 +184,7 @@ def plan_request(
 
     # 2 and 3. resolve, retrieve and solve; a database failure here leaves nothing to plan with
     try:
-        state = _resolve(outcome, repo, ensure_travel_times, chain_options)
+        state = _resolve(outcome, repo, ensure_travel_times, chain_options, rates)
         if state is None:
             return outcome
         if verification is not None:
@@ -216,6 +220,13 @@ def plan_request(
             f"the budget is in {spend.currency} but prices here are in {state.currency}, and"
             " there are no exchange rates to convert it, so the plan ignores the budget",
             "currency",
+        )
+    elif spend is not None and spend.currency != state.currency and state.rates is not None:
+        outcome.fx_rate_date = state.rates.rate_date
+        outcome.event(
+            "solved",
+            f"prices converted from {state.currency} into {spend.currency}"
+            f" at {state.rates.rate_date} rates",
         )
     if state.solver_input.travel_estimated:
         outcome.degrade(
@@ -261,6 +272,7 @@ def _resolve(
     repo: PlaceRepository,
     ensure_travel_times: Callable[[Sequence[str]], object],
     chain_options: chain.ChainOptions,
+    rates: RateTable | None = None,
 ) -> TripState | None:
     """The trip's state in its loaded city, or None (status unsupported_city) without one."""
     assert outcome.constraints is not None
@@ -276,7 +288,13 @@ def _resolve(
         outcome.home_currency or currency
     )
     return TripState(
-        city, outcome.constraints, repo, ensure_travel_times, chain_options, currency=currency
+        city,
+        outcome.constraints,
+        repo,
+        ensure_travel_times,
+        chain_options,
+        currency=currency,
+        rates=rates,
     )
 
 
@@ -464,6 +482,9 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
         "walking_times": "estimated" if estimated else "real",
         "prices_known": False,
         "budget_applied": "currency" not in outcome.fallbacks,
+        "prices_converted_at_rates_of": None
+        if outcome.fx_rate_date is None
+        else str(outcome.fx_rate_date),
         "live_checks": _live_checks(outcome),
     }
     if not budget.room_for_a_call():

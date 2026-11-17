@@ -6,6 +6,10 @@ Interest value: a candidate's similarity to the queries that found it, scaled to
 candidate set, so the best match is 100 and the weakest 0 whatever the embedding model's absolute
 range. Places found by a spatial search alone (no text) get the middle value.
 
+Currency (decision 9): places' prices are in their city's currency (`prices_in`); when the
+request's currency (the budget's) differs, every price is converted into it with `rates` before
+solving, so the solvers compare one currency.
+
 Known gap: OSM rarely has prices, so an unknown price counts as 0 and the budget can only hold the
 hotel and the prices that are known. The checker reports unknown costs as unverified.
 """
@@ -15,8 +19,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, time
 
+from backend.money import Money
 from backend.pipeline.matrix import OsrmUnavailable
 from backend.pipeline.parse_hours import effective_spans
+from backend.rates import RatesUnavailable, RateTable
 from backend.retrieval.queries import PlaceHit
 from backend.retrieval.repository import PlaceRepository
 from backend.solvers.models import (
@@ -48,9 +54,21 @@ class TripRequestParts:
     day_end: time = time(22, 0)
     travelers: int = 1
     budget_minor: int | None = None
-    currency: str | None = None  # of the budget and every price (decision 9)
+    currency: str | None = None  # of the budget, and of every price the solvers see
+    prices_in: str | None = None  # what the places' own prices are in (their city's currency)
+    rates: RateTable | None = None  # to convert prices_in -> currency when they differ
     must_include: frozenset[str] = frozenset()  # place ids
     meals: tuple[MealSlot, ...] = DEFAULT_MEALS
+
+    def price(self, minor: int | None) -> int:
+        """A place's price in the request's currency; unknown counts as 0."""
+        if not minor:
+            return 0
+        if self.currency is None or self.prices_in is None or self.currency == self.prices_in:
+            return minor
+        if self.rates is None:
+            raise RatesUnavailable(f"no rates to convert {self.prices_in} into {self.currency}")
+        return self.rates.convert(Money(minor, self.prices_in), self.currency).minor
 
     def trip_spec(self) -> TripSpec:
         return TripSpec(
@@ -122,7 +140,7 @@ def build(
                 location=Location(hit.lat, hit.lon),
                 visit_minutes=hit.visit_min_minutes,
                 value=values[hit.id],
-                price_minor=hit.price_minor or 0,
+                price_minor=request.price(hit.price_minor),
                 windows=windows,
                 must_include=hit.id in request.must_include,
                 meal=hit.category in MEAL_CATEGORIES,
@@ -134,7 +152,10 @@ def build(
     return SolverInput(
         trip=request.trip_spec(),
         candidates=candidates,
-        hotels=[Hotel(h.id, h.name, Location(h.lat, h.lon), h.price_minor or 0) for h in hotels],
+        hotels=[
+            Hotel(h.id, h.name, Location(h.lat, h.lon), request.price(h.price_minor))
+            for h in hotels
+        ],
         matrix=TravelMatrix(seconds),
         reasons={h.id: h.reasons for h in [*stops, *hotels]},
         travel_estimated=estimated,

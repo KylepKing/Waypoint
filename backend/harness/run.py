@@ -24,11 +24,13 @@ def main(argv: list[str] | None = None) -> int:
 
     import psycopg
 
+    from backend.breaker import CircuitBreaker
     from backend.db.session import sync_database_url
     from backend.harness.orchestrator import plan_request
     from backend.harness.verify import VerifyStage
     from backend.llm.gateway import Gateway
     from backend.pipeline.matrix import ensure_walking_times
+    from backend.rates import current_rates, fetch_open_er_api
     from backend.retrieval.queries import local_embedder
     from backend.retrieval.repository import PlaceRepository
     from backend.verification.verifier import EvidenceCache
@@ -48,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
             today=args.today,
             max_cost_usd=args.max_cost_usd,
             verification=VerifyStage.from_settings(llm, breakers={}, cache=EvidenceCache()),
+            rates=current_rates(conn, fetch_open_er_api, CircuitBreaker.from_settings()),
         )
 
     print(f"\nstatus: {outcome.status} ({outcome.mode})")

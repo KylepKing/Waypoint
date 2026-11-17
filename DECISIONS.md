@@ -304,8 +304,13 @@ Decided 2026-10-20. Applies to every trip, curated or not.
 - **Display**: every price is shown in the destination's currency, and when that differs from the
   home currency, with the current equivalent next to it: "€24 (≈ $26)". The same currency shows once.
 - **Exchange rates**: a free daily reference-rate source, fetched once a day and cached, with the
-  rate date shown next to converted amounts. **[VERIFY]** the provider (coverage of every currency,
-  terms) when this is built.
+  rate date shown next to converted amounts. Provider (verified 2026-11-16): ExchangeRate-API's
+  keyless open endpoint (`open.er-api.com/v6/latest/USD`), 160 currencies, updated daily. Its terms
+  allow caching and commercial use, **require the link "Rates By Exchange Rate API"
+  (exchangerate-api.com) on pages that show converted amounts**, and forbid redistributing the data
+  (so our API never serves raw rates), and call the rates informational, not for transactions.
+  The free plan can end without notice: on failure, stored rates up to `FX_MAX_AGE_DAYS` old are
+  used, then the budget is left out (fallback `currency`).
 - **Budget**: the user states a budget in their home currency (or names another). The budget
   packager converts every price into the budget's currency with the cached rate before comparing.
 - **Reproducibility**: the trip records the exchange-rate date it was planned with, as it records the
