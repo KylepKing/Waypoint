@@ -19,6 +19,7 @@ from tests.harness.fake_llm import FakeLLM, as_json, text, tools
 from tests.integration.test_orchestrator import PARSED, search
 from tests.integration.test_place_repository import TopicEmbedder
 from tests.integration.test_solver_input import straight_line_times
+from tests.test_wikivoyage_api import FakeWikivoyage
 
 LISBON_HIT = {
     "name": "Lisbon",
@@ -31,6 +32,7 @@ LISBON_HIT = {
     "lon": "-9.1365919",
     "boundingbox": ["38.6913994", "38.7967584", "-9.2298356", "-9.0863328"],
     "address": {"country_code": "pt"},
+    "extratags": {"wikidata": "Q597"},
 }
 ALFAMA_HIT = {  # a neighbourhood inside Lisbon, recorded as its own settlement
     **LISBON_HIT,
@@ -51,7 +53,7 @@ def node(i: int, name: str, lat: float, lon: float, **tags: str) -> dict[str, An
 PLACES = [
     node(1, "Hotel Alfama", 38.7110, -9.1300, tourism="hotel", description="A quiet hotel"),
     node(2, "Museu do Fado", 38.7112, -9.1290, tourism="museum", opening_hours=EVERY_DAY,
-         description="The history of fado"),
+         description="The history of fado", wikidata="Q100"),
     node(3, "Clube de Fado", 38.7114, -9.1295, amenity="bar", opening_hours=EVERY_DAY,
          description="Live jazz and fado every night"),
     node(4, "Cervejaria", 38.7108, -9.1305, amenity="restaurant", opening_hours=EVERY_DAY,
@@ -59,12 +61,32 @@ PLACES = [
 ]  # fmt: skip
 
 
-class FakeOsm:
-    """Nominatim and Overpass behind one transport. `overpass_status` other than 200 fails it."""
+WIKIVOYAGE = {
+    "Lisbon": (
+        "* {{see | name=Fado Museum | wikidata=Q100 | content=Two centuries of fado history. }}"
+    ),
+    "Lisbon/Alfama": (
+        "* {{drink | name=Clube de Fado | lat=38.7114 | long=-9.1295"
+        " | content=Live jazz and fado nightly in a vaulted cellar. }}"
+    ),
+}
 
-    def __init__(self, hits: list[dict[str, Any]], overpass_status: int = 200):
+
+class FakeOsm:
+    """Nominatim, Overpass, Wikidata and Wikivoyage behind one transport. `overpass_status`
+    other than 200 fails Overpass; `wikivoyage_status` fails Wikidata and Wikivoyage."""
+
+    def __init__(
+        self,
+        hits: list[dict[str, Any]],
+        overpass_status: int = 200,
+        wikivoyage_status: int = 200,
+    ):
         self.hits, self.overpass_status = hits, overpass_status
         self.overpass_calls = 0
+        self.wikivoyage = FakeWikivoyage(
+            WIKIVOYAGE, sitelinks={"Q597": "Lisbon"}, status=wikivoyage_status
+        )
 
     def client(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self.handle))
@@ -72,6 +94,8 @@ class FakeOsm:
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.host == "nominatim.openstreetmap.org":
             return httpx.Response(200, json=self.hits)
+        if self.wikivoyage.handles(request):
+            return self.wikivoyage.handle(request)
         self.overpass_calls += 1
         if self.overpass_status != 200:
             return httpx.Response(self.overpass_status)
@@ -120,6 +144,25 @@ def test_an_unknown_city_is_built_once_then_found_in_any_spelling(
     built = cities(db, osm).resolve("Lisboa")
     assert isinstance(built, Found) and (built.slug, built.built) == ("lisbon-pt", True)
     assert built.counts["places"] == 4
+    assert built.counts["wikivoyage"] == 2  # one by its Wikidata item, one by name and place
+    described = db.execute(
+        "SELECT name, description, description_source_url, description_retrieved_at IS NOT NULL"
+        " FROM places WHERE description_source = 'wikivoyage' ORDER BY name"
+    ).fetchall()
+    assert described == [
+        (
+            "Clube de Fado",
+            "Live jazz and fado nightly in a vaulted cellar.",
+            "https://en.wikivoyage.org/wiki/Lisbon/Alfama",
+            True,
+        ),
+        (
+            "Museu do Fado",
+            "Two centuries of fado history.",
+            "https://en.wikivoyage.org/wiki/Lisbon",
+            True,
+        ),
+    ]
 
     again = cities(db, FakeOsm([LISBON_HIT])).resolve("Lisbonne")  # same OSM object
     assert again == Found("lisbon-pt", built=False, counts={})
@@ -156,6 +199,18 @@ def test_a_name_shared_by_places_of_similar_standing_is_asked_about(
     minor = {**portland_me, "importance": 0.2}  # a much smaller namesake isn't a real question
     osm = FakeOsm([portland_or, minor])
     assert isinstance(cities(db, osm).resolve("Portland"), Found)
+
+
+def test_a_city_is_built_without_wikivoyage_when_it_is_down(
+    db: psycopg.Connection[Any],
+) -> None:
+    built = cities(db, FakeOsm([LISBON_HIT], wikivoyage_status=503)).resolve("Lisbon")
+    assert isinstance(built, Found) and built.counts["wikivoyage"] == 0
+    sources = db.execute(
+        "SELECT DISTINCT description_source FROM places p JOIN cities c ON c.id = p.city_id"
+        " WHERE c.kind = 'on_demand'"
+    ).fetchall()
+    assert sources == [("osm",)]
 
 
 def test_a_name_that_isnt_a_place_or_a_failed_build_saves_nothing(

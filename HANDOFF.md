@@ -296,7 +296,20 @@ a New Orleans assumption, and dates are evaluated in the place's city timezone. 
   build. Overpass: one more round after `OVERPASS_RETRY_SECONDS` when all servers are busy; the
   street-lines query is skipped if a full timeout won't fit. Live fetch 2026-11-17: Lisbon, 5,553
   places (1,585 with hours) and ~41k features in 400 s from public Overpass.
-- **8b.3** Wikivoyage descriptions for on-demand cities via the MediaWiki API (CC BY-SA, keep URLs).
+- **8b.3 (done in its PR)** `backend/pipeline/wikivoyage_api.py`: the city's English Wikivoyage
+  article (the Wikivoyage sitelink of the Wikidata item OSM gives the city; when Wikidata is lagged,
+  which is common, or has no link, an article of that name about the same item or within 30 km),
+  then its district subpages (at most 40 pages). Listings are parsed and matched by the same code as
+  the dump, now also by Wikidata item (a listing's `wikidata=` and a place's OSM `wikidata` tag).
+  A matched listing becomes the place's description as written, with no model call: CC BY-SA, so
+  the page URL is kept in `description_source_url`, and `description_retrieved_at` (migration 0012)
+  records when it was fetched (decision 11). Optional: no article, Wikimedia down or rate-limiting
+  (429 / maxlag get one retry after the pause asked for, at most 15 s), or no time left means tag
+  descriptions only. `API_CONTACT` (a URL or email) is added to the User-Agent when set; Nominatim
+  and Wikimedia ask for one, and Wikimedia rate-limits anonymous clients harder, so set it before
+  production. Live read 2026-11-17: Lisbon 7 pages / 213 listings, Kyoto 6 / 252, Sintra 1 / 24,
+  Torshavn 1 / 27, about 2 s each. **The frontend (Phase 9) must show the Wikivoyage link and
+  licence wherever it shows such a description.**
 - **8b.4** Hours for shortlisted places OSM has none for (Phase 8 web provider and extractor),
   since retrieval only returns places with hours; estimated walking times labeled in the response
   and the checker. Walking times use the straight-line x 1.3 estimate that already runs for
@@ -306,7 +319,7 @@ a New Orleans assumption, and dates are evaluated in the place's city timezone. 
 
 The user wants research a trip pays for to build the catalogue, so Waypoint gets faster and cheaper
 as it's used: corroborated hours and closures from live checks become the place's own facts (with
-provenance and an expiry), looked-up hours (8b.4) and Wikivoyage text (8b.3) are saved, the
+provenance and an expiry), looked-up hours (8b.4) are saved (Wikivoyage text already is, 8b.3), the
 evidence cache survives restarts, and often-asked on-demand cities are promoted to curated. Until
 then, keep provenance on everything gathered and never keep research only in memory.
 

@@ -16,6 +16,7 @@ from backend.pipeline.on_demand import (
     fetch_extract,
     geocode,
 )
+from tests.test_wikivoyage_api import FakeWikivoyage
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +47,16 @@ def nominatim(results: list[dict[str, Any]], status: int = 200) -> httpx.Client:
         return httpx.Response(status, json=results)
 
     return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_the_user_agent_carries_the_operators_contact_when_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.pipeline.on_demand import user_agent
+
+    assert user_agent() == USER_AGENT
+    monkeypatch.setattr(get_settings(), "api_contact", "ops@example.org")
+    assert user_agent() == "Waypoint/0.1 (travel planner; on-demand city build; ops@example.org)"
 
 
 def test_geocoding_keeps_settlements_with_a_country() -> None:
@@ -94,8 +105,16 @@ def test_queries_use_the_city_boundary_or_else_its_box() -> None:
     assert "out geom;" in _lines_query(by_node)
 
 
-def overpass(places: list[dict[str, Any]], lines: list[dict[str, Any]] | int) -> httpx.Client:
+def overpass(
+    places: list[dict[str, Any]],
+    lines: list[dict[str, Any]] | int,
+    wikivoyage: FakeWikivoyage | None = None,
+) -> httpx.Client:
+    """Overpass, plus Wikidata and Wikivoyage: `wikivoyage`, or not found without it."""
+
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host in ("www.wikidata.org", "en.wikivoyage.org"):
+            return wikivoyage.handle(request) if wikivoyage else httpx.Response(404)
         assert str(request.url) in get_settings().overpass_urls
         query = httpx.QueryParams(request.content.decode())["data"]
         if "out geom" in query:

@@ -119,6 +119,8 @@ class Place(Base):
     # Not in the spec: attribution (Wikivoyage is CC BY-SA) and provenance for every description.
     description_source: Mapped[str | None] = mapped_column(Text)
     description_source_url: Mapped[str | None] = mapped_column(Text)
+    # When the text was fetched live (decision 11); NULL if derived from tags or the offline dump.
+    description_retrieved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     visit_min_minutes: Mapped[int] = mapped_column(Integer, server_default="30")
     visit_max_minutes: Mapped[int] = mapped_column(Integer, server_default="90")
     price_minor: Mapped[int | None] = mapped_column(Integer)  # in its city's currency

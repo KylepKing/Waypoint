@@ -8,6 +8,7 @@ from backend.pipeline.wikivoyage import (
     PlaceRef,
     extract_listings,
     match,
+    wikidata_tag,
 )
 
 PAGE = "New Orleans/French Quarter"
@@ -159,3 +160,23 @@ def test_osm_description_names_the_place_city_not_a_fixed_one() -> None:
         "in Vila Nova de Gaia."
     )
     assert "New Orleans" not in osm_description("Park", "attraction", {"leisure": "park"}, "Porto")
+
+
+def test_a_listings_wikidata_item_is_read_and_checked() -> None:
+    wikitext = (
+        "* {{see | name=Tower | wikidata=q123 | content=Old. }}\n"
+        "* {{see | name=Gate | wikidata=not-an-item | content=Older. }}"
+    )
+    tower, gate = extract_listings(PAGE, wikitext)
+    assert (tower.wikidata, gate.wikidata) == ("Q123", "")
+    assert wikidata_tag({"wikidata": "Q9"}) == "Q9" and wikidata_tag(None) == ""
+
+
+def test_the_same_wikidata_item_matches_whatever_the_names_and_comes_first() -> None:
+    fado = Listing(PAGE, "see", "Fado Museum", "", None, None, "text", wikidata="Q123")
+    museu = PlaceRef("m", "Museu do Fado", 29.9544, -90.0688, wikidata="Q123")
+    namesake = PlaceRef("n", "Fado Museum", 29.9544, -90.0688)  # same name, no item
+    assert match([fado], [namesake, museu]) == {"m": fado}
+
+    twin = PlaceRef("t", "Fado Museum annex", 29.96, -90.07, wikidata="Q123")
+    assert match([fado], [museu, twin]) == {}  # two places claim the item: not a match by it
