@@ -255,6 +255,15 @@ resort on the degradation ladder.
    3. **Google Places is off by default.** When it is enabled, it is a provider like the others and
       stays under the lookup caps below.
    A place none of these can confirm is kept but marked unverified, the same as at the lookup cap.
+   **It is planned at typical hours for its kind of place, and every such stop is flagged
+   `hours_unconfirmed`** (user decision, 2026-11-17, over leaving such places out). The windows are
+   deliberately narrow (attractions 10:00-17:00; restaurants 12:00-14:30 and 19:00-21:30; venues
+   19:00-23:00, every day: `retrieval/typical_hours.py`), are an assumption for that plan only,
+   never stored as the place's hours, and the explanation tells the traveler to check those stops.
+   Hours a lookup corroborates are kept as the place's own weekly hours (decision 11); a lookup that
+   finds nothing is remembered, and the place isn't looked up again for 30 days
+   (`HOURS_LOOKUP_RETRY_DAYS`). Google Places hours are applied to the trip's dates only, never
+   kept, as its terms require.
 3. **Walking times**: estimated from straight-line distance times a detour factor (1.3) at an
    unhurried walking pace (80 m a minute), with no routing API calls and no model calls (user
    decisions: no paid routing for cities we don't have, 2026-10-20; straight-line rather than LLM
@@ -431,7 +440,7 @@ complete and cheaper.
 | On-demand city build (8b): places, OSM hours, features, aspects, embeddings | Saved whole; the next trip reuses it | Nothing |
 | Live checks (Phase 8): findings from venue sites, search results, Places | Every finding logged in `verifications` | Applied only as exceptions on that trip's dates; confirmed regular hours never become the place's hours |
 | Evidence cache | In memory, 4 hours | Lost on restart; each worker process asks again |
-| Hours looked up for places OSM has none for (8b.4) | Not built yet | Would be paid for again on every trip |
+| Hours looked up for places OSM has none for (8b.5) | Corroborated hours kept as the place's weekly hours (source 'verification', with the finding); a lookup with no result remembered for 30 days | Nothing |
 | Wikivoyage text for on-demand cities (8b.3) | Saved as the place's description, with page URL and fetch date | Nothing |
 
 ### The proposal

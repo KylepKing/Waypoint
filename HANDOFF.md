@@ -320,9 +320,18 @@ a New Orleans assumption, and dates are evaluated in the place's city timezone. 
   0013) and `TripView.walking_times` carry it; explain prompt v7 says why times are estimates.
   Estimates are never stored in `travel_times`, so the eval checker reports those legs as
   unverified, not checked.
-- **8b.5** Hours for shortlisted places OSM has none for (Phase 8 web provider and extractor),
-  since retrieval only returns places with hours. Store what's found with provenance (decision 11),
-  and remember places looked up without result so trips don't pay for them again.
+- **8b.5 (done in its PR)** Hours for places OSM has none for. Retrieval in an on-demand city now
+  offers places without hours. `VerifyStage` looks them up with the other stops (same cap and
+  deadline), telling the provider hours are needed (`PlaceToCheck.needs_hours`; the web provider
+  keeps reading until two sites give hours, or the venue's own site does with high confidence). The
+  reconciler keeps corroborated hours as the place's weekly `opening_hours` (new `source`
+  'verification' and `verification_id`, migration 0014), only for places with no hours at all;
+  `PlaceRepository.hours` prefers them over OSM rows, and a rebuild only replaces 'osm' rows. Google
+  Places hours apply to the trip's dates only. `places.hours_checked_at` stops a fruitless lookup
+  from being repeated for `HOURS_LOOKUP_RETRY_DAYS` (30). Anything still without hours gets typical
+  hours for its category (`retrieval/typical_hours.py`, user decision 2026-11-17) and the flag
+  `hours_unconfirmed` (trip_stops, API, explain prompt v8); typical hours are never stored, so the
+  eval checker reports those stops as unverified.
 
 ### Later: keep what trips learn (decision 11, proposed)
 

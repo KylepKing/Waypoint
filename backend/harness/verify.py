@@ -10,6 +10,12 @@ Limits per trip: at most VERIFY_MAX_PLACES stops are checked (places the travele
 then in the order retrieval found them), and one round waits at most VERIFY_DEADLINE_SECONDS, less
 when the trip's time budget is short.
 
+Places we have no hours for (most of a city built on demand) are looked up the same way, with
+the provider told that only hours will do (PlaceToCheck.needs_hours); corroborated hours are
+kept as the place's own (the reconciler). A lookup that finds nothing is remembered
+(places.hours_checked_at), and the place isn't looked up again for HOURS_LOOKUP_RETRY_DAYS: it is
+planned at typical hours, flagged (backend/retrieval/typical_hours.py).
+
 What couldn't be checked is recorded, never assumed fine: the provider isn't configured or is
 switched off, its breaker is open, it failed, the round ran out of time, or the trip's cap was
 reached. If any stop in the final plan is among those, the plan is degraded (stage
@@ -19,7 +25,8 @@ reached. If any stop in the final plan is among those, the plan is degraded (sta
 import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import psycopg
 
@@ -34,13 +41,18 @@ from backend.verification.verifier import EvidenceCache, Verifier, provider_from
 logger = logging.getLogger(__name__)
 
 
+# A reconciler flag, or hours_unconfirmed: no hours could be found, so the stop is planned at
+# typical hours for its kind of place (8b.5).
+StopFlag = Flag | Literal["hours_unconfirmed"]
+
+
 @dataclass(frozen=True)
 class StopCheck:
     """What the traveler is told about one stop."""
 
     checked: bool  # a live check ran (it may have found nothing)
-    verified: bool = False  # confirmed open, or its hours corrected, by a live check
-    flag: Flag | None = None  # weaker evidence that something changed: check before going
+    verified: bool = False  # confirmed open, or its hours corrected or found, by a live check
+    flag: StopFlag | None = None  # check before going: something may have changed, or no hours
     sources: tuple[str, ...] = ()
 
 
@@ -83,6 +95,18 @@ class VerifyStage:
         pending = [pid for pid in pool if pid not in self.checked and pid not in state.avoid]
         if not pending:
             return
+        hourless = state.repo.hourless(pending)
+        retry_after = timedelta(days=get_settings().hours_lookup_retry_days)
+        recently = {
+            pid
+            for pid, at in hourless.items()
+            if at is not None and datetime.now(UTC) - at < retry_after
+        }
+        if recently:  # looked up lately and nothing found: typical hours, no second payment
+            self.checked.update(recently)
+            pending = [pid for pid in pending if pid not in recently]
+            if not pending:
+                return
         room = max(0, self.max_places - len(self.checked))
         batch, over = pending[:room], pending[room:]
         self.checked.update(pending)
@@ -104,7 +128,17 @@ class VerifyStage:
         dates = [c.start_date + timedelta(days=i) for i in range(c.nights)]
         identities = state.repo.identities(batch)
         places = [
-            PlaceToCheck(p.id, p.name, p.lat, p.lon, p.city, p.country, p.address, p.website)
+            PlaceToCheck(
+                p.id,
+                p.name,
+                p.lat,
+                p.lon,
+                p.city,
+                p.country,
+                p.address,
+                p.website,
+                needs_hours=pid in hourless,
+            )
             for pid in batch
             if (p := identities.get(pid)) is not None
         ]
@@ -119,6 +153,13 @@ class VerifyStage:
             self._fail(run.evidence, f"couldn't record verification findings: {exc}")
             return
         self.outcomes.update(result.places)
+        looked_up = [
+            p.place_id for p in places if p.needs_hours and p.place_id not in run.unverified
+        ]
+        try:
+            state.repo.mark_hours_checked(looked_up)
+        except psycopg.Error as exc:
+            logger.warning("couldn't record hour lookups: %s", exc)
         states = [o.state for o in result.places.values()]
         found = ", ".join(f"{states.count(s)} {s}" for s in dict.fromkeys(states))
         event(
@@ -134,7 +175,7 @@ class VerifyStage:
             if o is None:
                 checks[pid] = StopCheck(checked)
             else:
-                verified = o.state in ("verified", "changed")
+                verified = o.state in ("verified", "changed", "found")
                 checks[pid] = StopCheck(checked, verified, o.flag, o.sources)
         return checks
 

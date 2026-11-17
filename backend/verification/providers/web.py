@@ -109,7 +109,7 @@ class WebProvider:
             evidence[domain] = Evidence(
                 place.place_id, result.finding, page.url, domain, kind, self.name
             )
-            if settled(evidence.values()):
+            if settled(evidence.values(), needs_hours=place.needs_hours):
                 break
         return list(evidence.values())
 
@@ -185,11 +185,20 @@ class WebProvider:
         return None
 
 
-def settled(evidence: Iterable[Evidence]) -> bool:
+def settled(evidence: Iterable[Evidence], *, needs_hours: bool = False) -> bool:
     """Nothing more to read: the venue's own site said something with high confidence (it decides
     on its own), or a solid source says open and nothing so far says otherwise. A claimed closure
-    or change keeps reading, for the second source the reconciler needs before acting."""
+    or change keeps reading, for the second source the reconciler needs before acting.
+
+    For a place we have no hours for (`needs_hours`), "open" alone isn't enough: reading goes on
+    until the venue's own site gives hours with high confidence, or two sites give hours, which is
+    what the reconciler needs to keep them."""
     items = list(evidence)
+    if needs_hours:
+        with_hours = [e for e in items if e.finding.hours and e.finding.confidence != "low"]
+        if any(e.source_kind == "own_site" and e.finding.confidence == "high" for e in with_hours):
+            return True
+        return len({e.source_domain for e in with_hours}) >= 2
     if any(e.source_kind == "own_site" and e.finding.confidence == "high" for e in items):
         return True
     contrary = any(e.finding.status != "open" for e in items)

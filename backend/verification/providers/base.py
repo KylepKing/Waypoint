@@ -31,6 +31,7 @@ class PlaceToCheck:
     country: str  # ISO 3166-1 alpha-2
     address: str | None = None
     website: str | None = None  # the place's own site, e.g. from OSM's `website` tag
+    needs_hours: bool = False  # we have no hours for it: a finding is only useful with hours
 
 
 @dataclass(frozen=True)

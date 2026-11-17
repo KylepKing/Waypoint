@@ -131,6 +131,9 @@ class Place(Base):
     embedding: Mapped[Any | None] = mapped_column(Vector(EMBEDDING_DIM))
     embedding_model: Mapped[str | None] = mapped_column(Text)
     embedded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Not in the spec (8b.5): when a live lookup last ran for this place while it had no hours,
+    # found or not, so trips don't pay to look up the same place again and again.
+    hours_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class OpeningHours(Base):
@@ -147,6 +150,7 @@ class OpeningHours(Base):
         CheckConstraint(
             "valid_from IS NULL OR valid_to IS NULL OR valid_from <= valid_to", "valid_range"
         ),
+        CheckConstraint(one_of("source", "osm", "verification"), "source"),
         Index("ix_opening_hours_place_id_weekday", "place_id", "weekday"),
     )
 
@@ -158,6 +162,11 @@ class OpeningHours(Base):
     crosses_midnight: Mapped[bool] = mapped_column(server_default="false")
     valid_from: Mapped[date | None] = mapped_column(Date)
     valid_to: Mapped[date | None] = mapped_column(Date)
+    # Not in the spec (8b.5, decision 11): 'verification' rows are corroborated hours a live lookup
+    # found for a place OSM has none for, with the finding behind them. A rebuild replaces only
+    # 'osm' rows; where a place has both, the verification rows win (PlaceRepository.hours).
+    source: Mapped[str] = mapped_column(Text, server_default="osm")
+    verification_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("verifications.id"))
 
 
 class Verification(Base):
@@ -378,7 +387,9 @@ class TripStop(Base):
     __table_args__ = (
         UniqueConstraint("day_id", "sequence"),
         CheckConstraint(
-            "flag IS NULL OR flag IN ('may_be_closed', 'hours_may_have_changed')", "flag"
+            "flag IS NULL OR flag IN ('may_be_closed', 'hours_may_have_changed',"
+            " 'hours_unconfirmed')",
+            "flag",
         ),
     )
 

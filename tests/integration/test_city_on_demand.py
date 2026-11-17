@@ -58,6 +58,8 @@ PLACES = [
          description="Live jazz and fado every night"),
     node(4, "Cervejaria", 38.7108, -9.1305, amenity="restaurant", opening_hours=EVERY_DAY,
          description="Local food and seafood"),
+    node(5, "Castelo Velho", 38.7116, -9.1302, historic="castle",
+         description="Medieval walls and the history of the city"),  # no hours anywhere
 ]  # fmt: skip
 
 
@@ -143,7 +145,7 @@ def test_an_unknown_city_is_built_once_then_found_in_any_spelling(
     osm = FakeOsm([LISBON_HIT])
     built = cities(db, osm).resolve("Lisboa")
     assert isinstance(built, Found) and (built.slug, built.built) == ("lisbon-pt", True)
-    assert built.counts["places"] == 4
+    assert built.counts["places"] == 5
     assert built.counts["wikivoyage"] == 2  # one by its Wikidata item, one by name and place
     described = db.execute(
         "SELECT name, description, description_source_url, description_retrieved_at IS NOT NULL"
@@ -243,7 +245,7 @@ def trip(conn: psycopg.Connection[Any], llm: FakeLLM, osm: FakeOsm) -> Any:
 def test_a_trip_to_an_unknown_city_builds_it_and_plans_it(db: psycopg.Connection[Any]) -> None:
     llm = FakeLLM(
         [
-            as_json({**LISBON_TRIP, "must_include": ["Clube de Fado"]}),
+            as_json({**LISBON_TRIP, "must_include": ["Clube de Fado", "Castelo Velho"]}),
             tools(search("jazz", "venue"), search("history", "attraction")),
             tools(search("food", "restaurant"), search("quiet", "hotel")),
             tools(("solve_itinerary", {})),
@@ -256,7 +258,7 @@ def test_a_trip_to_an_unknown_city_builds_it_and_plans_it(db: psycopg.Connection
     assert outcome.city_built
     building = [detail for stage, detail in outcome.events if stage == "building"]
     assert building[0] == "looking up 'Lisbon'"
-    assert building[1].startswith("built lisbon-pt from OpenStreetMap: 4 places, 3 with_hours")
+    assert building[1].startswith("built lisbon-pt from OpenStreetMap: 5 places, 3 with_hours")
     planned = {outcome.names[s.place_id] for d in outcome.result.days for s in d.stops}
     assert "Clube de Fado" in planned
     assert outcome.names[outcome.result.hotel_id] == "Hotel Alfama"
@@ -268,6 +270,12 @@ def test_a_trip_to_an_unknown_city_builds_it_and_plans_it(db: psycopg.Connection
     assert (facts["walking_times"], facts["walking_times_why"]) == ("estimated", "no_route_data")
     stored = db.execute("SELECT count(*) FROM travel_times").fetchone()
     assert stored == (0,)  # estimates are never stored as real walking times
+
+    # A place with no hours from any source is planned at typical hours and flagged (8b.5).
+    castle = next(pid for pid, name in outcome.names.items() if name == "Castelo Velho")
+    assert "Castelo Velho" in planned
+    assert outcome.checks[castle].flag == "hours_unconfirmed"
+    assert facts["live_checks"]["hours_unconfirmed"] == ["Castelo Velho"]
 
 
 def test_an_ambiguous_city_asks_the_traveler(db: psycopg.Connection[Any]) -> None:

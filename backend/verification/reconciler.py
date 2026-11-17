@@ -16,6 +16,15 @@ Corroboration (rule 5), per place:
 - New hours only change the dates whose weekday the source lists: a weekday it doesn't mention is
   left as it was, since omitting a day isn't proof the place is shut.
 
+Hours for a place we have none for (8b.5): OSM had no hours, so there is nothing to overwrite.
+Corroborated hours (the venue's own site with high confidence, or two independent solid sources
+agreeing on the trip's dates, and no solid source saying it's closed) become the place's own
+weekly hours, `opening_hours` rows with source 'verification' and the finding behind them, so
+the next trip doesn't pay for them again (decision 11). The one exception to "only exceptions on
+the trip's dates", and only for such places. Google Places hours may not be stored (its terms
+allow brief caching only), so when they are all the support, they apply to the trip's dates as
+exceptions, like any other change.
+
 Flags are codes, not sentences, so the interface can say them in the traveler's language.
 """
 
@@ -31,7 +40,7 @@ from backend.verification.providers.base import Evidence
 
 CLOSED = ("permanently_closed", "temporarily_closed")
 
-State = Literal["closed", "changed", "verified", "flagged", "unconfirmed"]
+State = Literal["closed", "changed", "found", "verified", "flagged", "unconfirmed"]
 Flag = Literal["may_be_closed", "hours_may_have_changed"]
 Windows = tuple[tuple[time, time], ...]  # one date's windows, sorted
 
@@ -39,7 +48,9 @@ Windows = tuple[tuple[time, time], ...]  # one date's windows, sorted
 @dataclass(frozen=True)
 class PlaceOutcome:
     place_id: str
-    state: State  # closed / changed: applied; verified: confirmed open; the rest change nothing
+    # closed / changed / found (hours for a place that had none): applied; verified: confirmed
+    # open; the rest change nothing
+    state: State
     flag: Flag | None = None
     sources: tuple[str, ...] = ()  # URLs behind the state or flag, for the traveler to check
 
@@ -71,11 +82,17 @@ def reconcile(
 
     outcomes: dict[str, PlaceOutcome] = {}
     with conn.transaction():
+        hourless = _hourless(conn, set(kept))
         for place_id, items in kept.items():
             decision = _decide(items, dates)
-            applied = {id(e) for e in decision.support} if decision.rows is not None else set()
+            if place_id in hourless and decision.state in ("verified", "changed", "unconfirmed"):
+                decision = _found(items, dates) or decision
+            writes = decision.rows is not None or decision.weekly is not None
+            applied = {id(e) for e in decision.support} if writes else set()
             logged = [(_log(conn, e, applied=id(e) in applied), e) for e in items]
-            if decision.rows is not None or decision.state == "verified":
+            if decision.weekly is not None:
+                _keep_hours(conn, place_id, decision.weekly, logged, applied)
+            elif decision.rows is not None or decision.state == "verified":
                 _replace_exceptions(conn, place_id, dates, decision.rows or {}, logged, applied)
             outcomes[place_id] = PlaceOutcome(
                 place_id,
@@ -93,6 +110,8 @@ class _Decision:
     flag: Flag | None = None
     # Exceptions to write: date -> windows, () meaning closed. None: write nothing.
     rows: dict[date, Windows] | None = None
+    # Weekly hours to keep for a place that had none: (weekday, opens, closes). None: none.
+    weekly: tuple[tuple[int, time, time], ...] | None = None
 
 
 def _decide(items: Sequence[Evidence], dates: Sequence[date]) -> _Decision:
@@ -138,6 +157,31 @@ def _apply(lead: Evidence, support: tuple[Evidence, ...], dates: Sequence[date])
     return _Decision("unconfirmed")
 
 
+def _found(items: Sequence[Evidence], dates: Sequence[date]) -> _Decision | None:
+    """Hours for a place that had none, if the evidence is strong enough; else None."""
+    if any(e.finding.status in CLOSED and e.finding.confidence != "low" for e in items):
+        return None
+    solid = [e for e in items if e.finding.hours and e.finding.confidence != "low"]
+    own = [e for e in solid if e.source_kind == "own_site" and e.finding.confidence == "high"]
+    if own:
+        support: tuple[Evidence, ...] = (own[0],)
+    else:
+        groups: dict[tuple[Windows | None, ...], list[Evidence]] = {}
+        for e in solid:
+            groups.setdefault(tuple(_windows_on(e, d) for d in dates), []).append(e)
+        agreeing = [g for g in groups.values() if _independent(g)]
+        if not agreeing:
+            return None
+        support = tuple(agreeing[0])
+    keepable = next((e for e in support if e.source_kind != "places_api"), None)
+    if keepable is not None:
+        hours = keepable.finding.hours or []
+        weekly = tuple(sorted((w.weekday, w.opens, w.closes) for w in hours))
+        return _Decision("found", support, weekly=weekly)
+    # Google Places only: for this trip's dates, not kept. A weekday it doesn't list is closed.
+    return _Decision("found", support, rows={d: _windows_on(support[0], d) or () for d in dates})
+
+
 def _windows_on(e: Evidence, d: date) -> Windows | None:
     """The windows a finding lists for `d`'s weekday; None when it doesn't list that weekday."""
     hours = [(w.opens, w.closes) for w in e.finding.hours or () if w.weekday == d.weekday()]
@@ -146,6 +190,16 @@ def _windows_on(e: Evidence, d: date) -> Windows | None:
 
 def _independent(items: Sequence[Evidence]) -> bool:
     return len({e.source_domain for e in items}) >= 2
+
+
+def _hourless(conn: psycopg.Connection[Any], place_ids: set[str]) -> set[str]:
+    """The places with no weekly hours from any source."""
+    rows = conn.execute(
+        "SELECT p.id::text FROM places p WHERE p.id = ANY(%s::uuid[])"
+        " AND NOT EXISTS (SELECT 1 FROM opening_hours h WHERE h.place_id = p.id)",
+        (list(place_ids),),
+    ).fetchall()
+    return {r[0] for r in rows}
 
 
 def _known_places(conn: psycopg.Connection[Any], candidates: set[str]) -> set[str]:
@@ -178,6 +232,27 @@ def _log(conn: psycopg.Connection[Any], e: Evidence, *, applied: bool) -> str:
     ).fetchone()
     assert row is not None
     return str(row[0])
+
+
+def _keep_hours(
+    conn: psycopg.Connection[Any],
+    place_id: str,
+    weekly: Sequence[tuple[int, time, time]],
+    logged: Sequence[tuple[str, Evidence]],
+    applied: set[int],
+) -> None:
+    """The place's weekly hours, from the finding that decided them. OSM rows are never touched
+    (there are none: this is only for places without hours)."""
+    conn.execute(
+        "DELETE FROM opening_hours WHERE place_id = %s AND source = 'verification'", (place_id,)
+    )
+    verification_id = next((vid for vid, e in logged if id(e) in applied), None)
+    for weekday, opens, closes in weekly:
+        conn.execute(
+            "INSERT INTO opening_hours (place_id, weekday, opens, closes, crosses_midnight,"
+            " source, verification_id) VALUES (%s, %s, %s, %s, %s, 'verification', %s)",
+            (place_id, weekday, opens, closes, closes <= opens, verification_id),
+        )
 
 
 def _replace_exceptions(

@@ -24,7 +24,8 @@ from backend.pipeline.matrix import OsrmUnavailable
 from backend.pipeline.parse_hours import effective_spans
 from backend.rates import RatesUnavailable, RateTable
 from backend.retrieval.queries import PlaceHit
-from backend.retrieval.repository import PlaceRepository
+from backend.retrieval.repository import PlaceHours, PlaceRepository
+from backend.retrieval.typical_hours import typical_weekly
 from backend.solvers.models import (
     DEFAULT_MEALS,
     Candidate,
@@ -93,6 +94,9 @@ class SolverInput:
     # The city has no walking graph (built on demand, decision 8): its pairs are straight-line
     # guesses by design. Not a failure, but the plan must say its times are estimates.
     travel_unrouted: bool = False
+    # Stops with no hours from any source, given typical hours for their kind of place (8b.5):
+    # each one planned must be flagged hours_unconfirmed.
+    hours_assumed: frozenset[str] = frozenset()
 
 
 EnsureTravelTimes = Callable[[Sequence[str]], object]
@@ -125,8 +129,13 @@ def build(
     values = _values(stops)
 
     candidates = []
+    assumed: set[str] = set()
     for hit in stops:
         place_hours = hours.get(hit.id)
+        if _no_hours_on(place_hours, request.dates):
+            exceptions = place_hours.exceptions if place_hours else []
+            place_hours = PlaceHours(typical_weekly(hit.category), list(exceptions))
+            assumed.add(hit.id)
         windows = (
             {
                 day: tuple(
@@ -175,7 +184,16 @@ def build(
         reasons={h.id: h.reasons for h in [*stops, *hotels]},
         travel_estimated=estimated,
         travel_unrouted=unrouted,
+        hours_assumed=frozenset(assumed),
     )
+
+
+def _no_hours_on(hours: PlaceHours | None, dates: Sequence[date]) -> bool:
+    """No weekly hours from any source, and no dated exception settling every trip date."""
+    if hours is not None and hours.weekly:
+        return False
+    settled = {e.day for e in hours.exceptions} if hours else set()
+    return not set(dates) <= settled
 
 
 def estimate_walking_seconds(places: Sequence[PlaceHit]) -> dict[tuple[str, str], int]:

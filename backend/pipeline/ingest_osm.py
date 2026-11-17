@@ -281,7 +281,8 @@ def _load_places(cur: psycopg.Cursor[Any], city_id: object, places: list[Place])
 
 def _load_hours(cur: psycopg.Cursor[Any], place_ids: dict[str, object], hours: HoursRows) -> None:
     ids = list(place_ids.values())
-    cur.execute("DELETE FROM opening_hours WHERE place_id = ANY(%s)", (ids,))
+    # Hours a live lookup found (source 'verification') survive a rebuild.
+    cur.execute("DELETE FROM opening_hours WHERE source = 'osm' AND place_id = ANY(%s)", (ids,))
     cur.execute(
         "DELETE FROM opening_hours_exceptions WHERE source = 'osm' AND place_id = ANY(%s)", (ids,)
     )

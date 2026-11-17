@@ -85,7 +85,8 @@ class TripStopView(BaseModel):
     meal: str | None
     verified: bool  # confirmed open, or its hours corrected, by a live check
     # A live check's warning, as a code for the interface to word: check before going.
-    flag: Literal["may_be_closed", "hours_may_have_changed"] | None
+    # hours_unconfirmed: no hours could be found; planned at typical hours for its kind of place
+    flag: Literal["may_be_closed", "hours_may_have_changed", "hours_unconfirmed"] | None
     flag_sources: list[str]  # the pages behind the flag
     price: MoneyView | None = None  # per traveler, in the place's own currency, when known
 
