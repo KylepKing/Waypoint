@@ -398,6 +398,7 @@ class TripEvent(Base):
             one_of(
                 "event_type",
                 "parsed",
+                "building",
                 "retrieved",
                 "verified",
                 "solved",

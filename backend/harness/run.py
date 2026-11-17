@@ -22,10 +22,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING)
 
+    import httpx
     import psycopg
+    from timezonefinder import TimezoneFinder
 
     from backend.breaker import CircuitBreaker
+    from backend.config import get_settings
     from backend.db.session import sync_database_url
+    from backend.harness.cities import OnDemandCities
     from backend.harness.orchestrator import plan_request
     from backend.harness.verify import VerifyStage
     from backend.llm.gateway import Gateway
@@ -36,6 +40,9 @@ def main(argv: list[str] | None = None) -> int:
     from backend.verification.verifier import EvidenceCache
 
     llm = Gateway()
+    settings = get_settings()
+    embedder = local_embedder()
+    zones = TimezoneFinder()
     with psycopg.connect(sync_database_url()) as conn:
 
         def ensure(ids: object) -> None:
@@ -45,12 +52,20 @@ def main(argv: list[str] | None = None) -> int:
         outcome = plan_request(
             args.request,
             llm,
-            PlaceRepository(conn, local_embedder()),
+            PlaceRepository(conn, embedder),
             ensure,
             today=args.today,
             max_cost_usd=args.max_cost_usd,
             verification=VerifyStage.from_settings(llm, breakers={}, cache=EvidenceCache()),
             rates=current_rates(conn, fetch_open_er_api, CircuitBreaker.from_settings()),
+            cities=OnDemandCities(
+                conn,
+                httpx.Client(timeout=settings.on_demand_overpass_timeout_seconds + 30),
+                embedder.encode_documents,  # type: ignore[arg-type]
+                settings.embedding_model,
+                lambda lat, lon: zones.timezone_at(lat=lat, lng=lon),
+                today=args.today,
+            ),
         )
 
     print(f"\nstatus: {outcome.status} ({outcome.mode})")

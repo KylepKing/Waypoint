@@ -17,6 +17,15 @@ from backend.pipeline.on_demand import (
     geocode,
 )
 
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry pauses take no real time in tests (a test that checks them installs its own)."""
+    from backend.pipeline import on_demand
+
+    monkeypatch.setattr(on_demand, "_sleep", lambda seconds: None)
+
+
 LISBON = {
     "name": "Lisbon",
     "display_name": "Lisbon, Portugal",
@@ -170,3 +179,32 @@ def test_a_query_overpass_rejects_stops_at_once() -> None:
     located = Located("Lisbon", "", "PT", 0, 0, (0, 0, 1, 1), "relation/5400890")
     with pytest.raises(BuildFailed, match="rejected"):
         fetch_extract(located, httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_busy_servers_are_tried_again_after_a_pause_within_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.pipeline import on_demand
+
+    paused: list[float] = []
+    monkeypatch.setattr(on_demand, "_sleep", paused.append)
+    calls = [0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls[0] += 1
+        if calls[0] <= 3:  # every server busy the first time round
+            return httpx.Response(429)
+        return httpx.Response(200, json={"elements": ELEMENTS})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    located = Located("Lisbon", "", "PT", 0, 0, (0, 0, 1, 1), "relation/5400890")
+    assert len(on_demand._overpass(_places_query(located), client)) == len(ELEMENTS)
+    assert paused == [get_settings().overpass_retry_seconds] and calls[0] == 4
+
+    # With the deadline nearly up there's no second round, and no query starts at all.
+    import time
+
+    calls[0], paused[:] = 0, []
+    with pytest.raises(BuildFailed, match="out of time"):
+        on_demand._overpass(_places_query(located), client, deadline=time.monotonic() + 5)
+    assert calls[0] == 0 and paused == []
