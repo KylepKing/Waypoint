@@ -9,18 +9,22 @@ and read back what it wrote.
 import hashlib
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api import events
+from backend.api.currency import COOKIE, detect_home_currency, money_view, reader_locale
 from backend.api.schemas import (
     CityRef,
+    MoneyView,
     PlaceRef,
+    RatesNote,
     TripAccepted,
     TripConstraintsView,
     TripCreate,
@@ -28,9 +32,11 @@ from backend.api.schemas import (
     TripStopView,
     TripView,
 )
+from backend.config import get_settings
 from backend.db.session import get_session
 from backend.jobs.app import PLAN_TRIP, TRIPS_QUEUE
 from backend.jobs.app import defer_app as jobs
+from backend.rates import ATTRIBUTION_URL, SOURCE, RateTable
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -49,12 +55,31 @@ def request_key(request: str, today: str) -> str:
 @router.post("/trips", status_code=status.HTTP_202_ACCEPTED)
 async def create_trip(
     body: TripCreate,
+    request: Request,
     response: Response,
     session: Session,
     idempotency_key: Annotated[str | None, Header(min_length=1, max_length=200)] = None,
 ) -> TripAccepted:
     """Queue a trip and return its id. A repeat of an earlier submit (same Idempotency-Key, or the
-    same request on the same day without one) returns the existing trip with 200 instead of 202."""
+    same request on the same day without one) returns the existing trip with 200 instead of 202.
+
+    The traveler's home currency is detected (backend/api/currency.py), saved with the trip and
+    remembered in a cookie, so their next trip starts from it."""
+    edge_header = get_settings().edge_country_header
+    home, _ = detect_home_currency(
+        chosen=body.home_currency,
+        cookie=request.cookies.get(COOKIE),
+        accept_language=request.headers.get("accept-language"),
+        edge_country=request.headers.get(edge_header) if edge_header else None,
+    )
+    if home is not None:
+        response.set_cookie(
+            COOKIE,
+            home,
+            max_age=365 * 24 * 3600,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+        )
     key = (
         f"client:{idempotency_key}"
         if idempotency_key
@@ -63,10 +88,11 @@ async def create_trip(
     created = (
         await session.execute(
             text(
-                "INSERT INTO trips (raw_request, idempotency_key) VALUES (:request, :key)"
+                "INSERT INTO trips (raw_request, idempotency_key, home_currency)"
+                " VALUES (:request, :key, :home)"
                 " ON CONFLICT (idempotency_key) DO NOTHING RETURNING id, status"
             ),
-            {"request": body.request, "key": key},
+            {"request": body.request, "key": key, "home": home},
         )
     ).first()
     if created is None:
@@ -101,7 +127,13 @@ async def create_trip(
 
 
 @router.get("/trips/{trip_id}")
-async def get_trip(trip_id: uuid.UUID, session: Session) -> TripView:
+async def get_trip(
+    trip_id: uuid.UUID,
+    session: Session,
+    accept_language: Annotated[str | None, Header()] = None,
+) -> TripView:
+    """The trip as it stands. Prices are in their own currency, formatted for the reader's
+    Accept-Language, with the traveler's home-currency equivalent where it differs."""
     trip = (
         await session.execute(
             text(
@@ -120,6 +152,16 @@ async def get_trip(trip_id: uuid.UUID, session: Session) -> TripView:
             text("SELECT * FROM trip_constraints WHERE trip_id = :id"), {"id": trip_id}
         )
     ).first()
+    locale = reader_locale(accept_language)
+    home = trip.home_currency
+    rates = await _rates(session, trip.fx_rate_date) if home else None
+    shown = _Shown(home, rates, locale)
+    budget = (
+        None
+        if constraints is None
+        else shown.money(constraints.budget_minor, constraints.budget_currency)
+    )
+    days = await _days(session, trip_id, shown)
     return TripView(
         id=trip.id,
         status=trip.status,
@@ -146,8 +188,17 @@ async def get_trip(trip_id: uuid.UUID, session: Session) -> TripView:
         ),
         constraints=None
         if constraints is None
-        else TripConstraintsView.model_validate(constraints, from_attributes=True),
-        days=await _days(session, trip_id),
+        else TripConstraintsView.model_validate(constraints, from_attributes=True).model_copy(
+            update={"budget": budget}
+        ),
+        days=days,
+        rates=None
+        if rates is None or not shown.converted
+        else RatesNote(
+            rate_date=rates.rate_date,
+            attribution="Rates By Exchange Rate API",
+            attribution_url=ATTRIBUTION_URL,
+        ),
         last_event_seq=trip.last_seq,
     )
 
@@ -179,7 +230,49 @@ async def trip_events(
     )
 
 
-async def _days(session: AsyncSession, trip_id: uuid.UUID) -> list[TripDayView]:
+class _Shown:
+    """Formats a trip's amounts for one reader, noting whether any was converted (the response
+    must then carry the rates' date and source)."""
+
+    def __init__(self, home: str | None, rates: RateTable | None, locale: str):
+        self.home, self.rates, self.locale = home, rates, locale
+        self.converted = False
+
+    def money(self, minor: int | None, currency: str | None) -> MoneyView | None:
+        view = money_view(minor, currency, home=self.home, rates=self.rates, locale=self.locale)
+        self.converted = self.converted or (view is not None and view.home is not None)
+        return view
+
+
+async def _rates(session: AsyncSession, on: date | None) -> RateTable | None:
+    """The stored rates of the day the trip was planned with, else the newest that aren't too
+    old. Read only: the worker fetches them (backend/rates.py)."""
+    if on is None:
+        oldest = datetime.now(UTC).date() - timedelta(days=get_settings().fx_max_age_days)
+        day = await session.scalar(
+            text(
+                "SELECT max(rate_date) FROM exchange_rates"
+                " WHERE source = :source AND rate_date >= :oldest"
+            ),
+            {"source": SOURCE, "oldest": oldest},
+        )
+    else:
+        day = on
+    if day is None:
+        return None
+    rows = (
+        await session.execute(
+            text(
+                "SELECT currency, per_usd FROM exchange_rates"
+                " WHERE source = :source AND rate_date = :day"
+            ),
+            {"source": SOURCE, "day": day},
+        )
+    ).all()
+    return RateTable(day, {c: Decimal(r) for c, r in rows}) if rows else None
+
+
+async def _days(session: AsyncSession, trip_id: uuid.UUID, shown: _Shown) -> list[TripDayView]:
     rows = (
         await session.execute(
             text(
@@ -188,12 +281,16 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID) -> list[TripDayView]:
                 " ST_Y(h.location::geometry) AS h_lat, ST_X(h.location::geometry) AS h_lon,"
                 " s.sequence, s.arrival, s.departure, s.travel_minutes_from_previous, s.meal,"
                 " s.verified, s.flag, s.flag_sources,"
+                " h.price_minor AS h_price, hc.currency AS h_currency,"
+                " p.price_minor AS p_price, pc.currency AS p_currency,"
                 " p.id AS p_id, p.name AS p_name, p.category AS p_category,"
                 " ST_Y(p.location::geometry) AS p_lat, ST_X(p.location::geometry) AS p_lon"
                 " FROM trip_days d"
                 " LEFT JOIN places h ON h.id = d.hotel_place_id"
                 " LEFT JOIN trip_stops s ON s.day_id = d.id"
                 " LEFT JOIN places p ON p.id = s.place_id"
+                " LEFT JOIN cities hc ON hc.id = h.city_id"
+                " LEFT JOIN cities pc ON pc.id = p.city_id"
                 " WHERE d.trip_id = :id ORDER BY d.day_date, s.sequence"
             ),
             {"id": trip_id},
@@ -203,7 +300,12 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID) -> list[TripDayView]:
     for r in rows:
         day = days.get(r.day_id)
         if day is None:
-            day = days[r.day_id] = TripDayView(date=r.day_date, hotel=_place(r, "h"), stops=[])
+            day = days[r.day_id] = TripDayView(
+                date=r.day_date,
+                hotel=_place(r, "h"),
+                stops=[],
+                hotel_price_per_night=shown.money(r.h_price, r.h_currency),
+            )
         if r.sequence is not None:
             place = _place(r, "p")
             assert place is not None  # trip_stops.place_id is NOT NULL
@@ -218,6 +320,7 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID) -> list[TripDayView]:
                     verified=r.verified,
                     flag=r.flag,
                     flag_sources=r.flag_sources,
+                    price=shown.money(r.p_price, r.p_currency),
                 )
             )
     return list(days.values())

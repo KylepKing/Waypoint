@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # cheap-model reads), and one round of checks waits at most this long before solving.
     verify_max_places: int = Field(default=20, ge=0)
     verify_deadline_seconds: float = Field(default=30, gt=0)
+    # The request header the hosting edge puts the visitor's country in (e.g. CF-IPCountry,
+    # CloudFront-Viewer-Country). Unset: not behind such an edge, so the header isn't trusted.
+    edge_country_header: str | None = None
     # --- exchange rates (decision 9) ---
     fx_url: str = "https://open.er-api.com/v6/latest/USD"
     fx_timeout_seconds: float = Field(default=10, gt=0)

@@ -17,6 +17,35 @@ class HealthResponse(BaseModel):
 
 class TripCreate(BaseModel):
     request: str = Field(min_length=1, max_length=2000, description="The trip, in plain words")
+    home_currency: str | None = Field(
+        default=None,
+        pattern="^[A-Z]{3}$",
+        description="The traveler's own currency (ISO 4217), if they chose one; else detected",
+    )
+
+
+class HomeAmount(BaseModel):
+    amount_minor: int
+    currency: str  # the traveler's own (ISO 4217)
+    display: str  # approximate, in whole units: "≈ $26"
+
+
+class MoneyView(BaseModel):
+    """An amount in its own currency, and its equivalent in the traveler's when that differs."""
+
+    amount_minor: int  # in the currency's smallest unit
+    currency: str  # ISO 4217
+    display: str  # in the reader's locale: "€24.00"
+    home: HomeAmount | None  # None when it's already the home currency, or there are no rates
+    text: str  # ready to show: "€24.00 (≈ $26)"
+
+
+class RatesNote(BaseModel):
+    """Shown wherever converted amounts are: the rates' date and their source, as its terms ask."""
+
+    rate_date: date
+    attribution: str  # "Rates By Exchange Rate API"
+    attribution_url: str
 
 
 class TripAccepted(BaseModel):
@@ -30,6 +59,7 @@ class TripConstraintsView(BaseModel):
     travelers: int
     budget_minor: int | None  # in the currency's smallest unit (cents, yen, fils)
     budget_currency: str | None  # ISO 4217
+    budget: MoneyView | None = None
     day_start: time
     day_end: time
     interests: list[str]
@@ -57,12 +87,14 @@ class TripStopView(BaseModel):
     # A live check's warning, as a code for the interface to word: check before going.
     flag: Literal["may_be_closed", "hours_may_have_changed"] | None
     flag_sources: list[str]  # the pages behind the flag
+    price: MoneyView | None = None  # per traveler, in the place's own currency, when known
 
 
 class TripDayView(BaseModel):
     date: date
     hotel: PlaceRef | None
     stops: list[TripStopView]
+    hotel_price_per_night: MoneyView | None = None  # per room, in the hotel's currency, when known
 
 
 class CityRef(BaseModel):
@@ -87,6 +119,8 @@ class TripView(BaseModel):
     failure_reason: str | None
     home_currency: str | None  # the traveler's own (ISO 4217), when known
     fx_rate_date: date | None  # the exchange rates' date, if the plan converted prices
+    # Present whenever an amount below shows a home-currency equivalent.
+    rates: RatesNote | None = None
     fallbacks: list[str]  # each stage that fell back: agent, routing, travel_times, basic, ...
     question: str | None
     explanation: str | None  # in basic mode, the notice and the whole (unverified) itinerary

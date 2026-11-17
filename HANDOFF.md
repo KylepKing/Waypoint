@@ -28,7 +28,7 @@ breaker is ready for verification).
 **First real evaluation:** the `waypoint` arm passed one case (`easy-weekend-solo`) with zero
 violations, $0.1005. The plan was over-packed (§7, pacing).
 
-**Tests:** 522 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
+**Tests:** 539 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
 on every PR and push to `main`. Migrations run to `0009`.
 
 **Spend on the OpenRouter key: $0.505 of the $25 limit** (as of 2026-11-02).
@@ -157,12 +157,16 @@ Orleans. 4. No Yelp; aspects computed in PostGIS. 5. Models via OpenRouter: `ant
 primary, `anthropic/claude-haiku-4.5` cheap. 6. React frontend at Phase 9. 7. CARTO tiles for dev.
 8. Uncovered cities get an on-demand build (Phase 8b); opening hours from OSM, then a web search via
 the Phase 8 extractor. 9. Currency: destination prices plus the home-currency equivalent; money
-becomes minor units + ISO 4217. Must land before 8b. In progress: 9.1 (money model, `backend/money.py`,
-`cities.currency`, budget amount + currency, `currency` fallback) done; 9.2 (`backend/rates.py`,
-`exchange_rates`, daily fetch from ExchangeRate-API, prices converted into the budget's currency,
-`trips.fx_rate_date`) done; 9.3 home-currency detection and "€24 (≈ $26)" display, which must carry
-the "Rates By Exchange Rate API" attribution link. Eval keeps its own USD-cents
-format (dataset and stored plans) until it is migrated separately.
+becomes minor units + ISO 4217. **Done** (9.1-9.3): `backend/money.py` (CLDR via Babel),
+`cities.currency`, budget amount + currency (`currency` fallback when it can't be converted);
+`backend/rates.py` (daily ExchangeRate-API table in `exchange_rates`, prices converted into the
+budget's currency, `trips.fx_rate_date`); `backend/api/currency.py` (home currency: chosen > cookie >
+Accept-Language region > `EDGE_COUNTRY_HEADER` > language; remembered in the
+`waypoint_home_currency` cookie) and `MoneyView` amounts ("€24.00 (≈ $26)") on budgets, stop and
+hotel prices, with a `rates` note (date + "Rates By Exchange Rate API" link, required by its terms)
+whenever an equivalent is shown. **The frontend (Phase 9) must render that attribution link** next
+to converted amounts. Eval keeps its own USD-cents format (dataset and stored plans) until it is
+migrated separately.
 
 **10. Multi-city and multi-country trips — PROPOSED, questions answered.** Trips as ordered legs
 (city, dates, hotel each), up to 5 legs and 21 nights; unspecified nights → ask, suggesting a split
@@ -270,8 +274,8 @@ Suggested split (one PR each; numbered 8.x so they don't clash with the spec's P
   `VERIFICATION_PROVIDER` defaults to `web`. Eval arms pass no stage (verification left out).
 
 Keep it city- and language-agnostic: providers take a place (name, coordinates, city, country), never
-a New Orleans assumption, and dates are evaluated in the place's city timezone. Then decision 9
-(currency), Phase 8b (on-demand cities), Phase 9 (frontend) and Phase 10 (results).
+a New Orleans assumption, and dates are evaluated in the place's city timezone. Decision 9
+(currency) is done; next Phase 8b (on-demand cities), Phase 9 (frontend) and Phase 10 (results).
 
 ---
 
