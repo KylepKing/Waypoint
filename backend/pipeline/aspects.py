@@ -72,11 +72,11 @@ FROM raw
 
 VALUE = """
 WITH priced AS (
-  SELECT id, category, price_cents, count(*) OVER (PARTITION BY category) AS peers
-  FROM places WHERE city_id = %(city_id)s AND price_cents IS NOT NULL
+  SELECT id, category, price_minor, count(*) OVER (PARTITION BY category) AS peers
+  FROM places WHERE city_id = %(city_id)s AND price_minor IS NOT NULL
 )
 SELECT id,
-  1 - 2 * percent_rank() OVER (PARTITION BY category ORDER BY price_cents),
+  1 - 2 * percent_rank() OVER (PARTITION BY category ORDER BY price_minor),
   peers
 FROM priced WHERE peers >= %(min_peers)s
 """

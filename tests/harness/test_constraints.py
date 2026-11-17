@@ -5,6 +5,7 @@ import pytest
 from backend.harness import prompts
 from backend.harness.constraints import ClarificationNeeded, parse_request
 from backend.llm.gateway import Ledger
+from backend.money import Money
 from tests.harness.fake_llm import FakeLLM, as_json, text
 
 TODAY = date(2031, 3, 1)
@@ -15,7 +16,8 @@ GOOD = {
     "start_date": "2031-03-12",
     "nights": 3,
     "travelers": 2,
-    "budget_usd": 1600,
+    "budget_amount": 1600,
+    "budget_currency": "USD",
     "interests": ["live jazz", " history "],
     "lodging_prefs": ["quiet"],
     "day_start": "09:00",
@@ -33,7 +35,8 @@ def test_a_clear_request_parses_in_one_call() -> None:
     llm = FakeLLM([as_json(GOOD)])
     c = parse(llm)
     assert c.city == "Riverton" and c.start_date == date(2031, 3, 12)  # type: ignore[attr-defined]
-    assert c.budget_cents == 160_000 and c.interests == ["live jazz", "history"]  # type: ignore[attr-defined]
+    assert c.budget == Money(160_000, "USD")  # type: ignore[attr-defined]
+    assert c.interests == ["live jazz", "history"]  # type: ignore[attr-defined]
     assert c.day_end == time(22)  # type: ignore[attr-defined]
     system = llm.sent[0]["messages"][0]["content"]
     assert "Today is 2031-03-01" in system and "Riverton, Lakeside" in system
@@ -63,5 +66,24 @@ def test_the_model_can_ask_outright() -> None:
 
 def test_prompts_carry_a_version() -> None:
     prompt = prompts.load("parse")
-    assert prompt.id == "parse@v1"
+    assert prompt.id == "parse@v2"
     assert "$today" not in prompt.render(today=TODAY, cities="X")
+
+
+def test_a_budget_with_only_a_number_waits_for_its_currency() -> None:
+    c = parse(FakeLLM([as_json({**GOOD, "budget_amount": 1200, "budget_currency": None})]))
+    assert c.budget is None and c.budget_amount == 1200  # type: ignore[attr-defined]
+    assert c.with_budget_currency("JPY").budget == Money(1200, "JPY")  # type: ignore[attr-defined]
+    named = parse(FakeLLM([as_json({**GOOD, "budget_amount": 99.5, "budget_currency": "eur"})]))
+    assert named.with_budget_currency("JPY").budget == Money(9950, "EUR")  # type: ignore[attr-defined]
+
+
+def test_a_currency_that_isnt_iso_4217_is_sent_back_for_correction() -> None:
+    llm = FakeLLM(
+        [
+            as_json({**GOOD, "budget_currency": "DOLLARS"}),
+            as_json({**GOOD, "budget_currency": "USD"}),
+        ]
+    )
+    assert parse(llm).budget == Money(160_000, "USD")  # type: ignore[attr-defined]
+    assert "ISO 4217" in llm.sent[1]["messages"][-1]["content"]

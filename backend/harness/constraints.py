@@ -5,11 +5,15 @@ error retries once with the error text appended. Two failures mean the request i
 it asks the traveler a clarifying question instead of guessing. The model can also ask outright,
 when something essential (where, when) is missing.
 
-Budgets are US dollars for now: currency arrives with DECISIONS.md decision 9.
+A budget is an amount plus the currency the traveler named, as an ISO 4217 code (DECISIONS.md
+decision 9). When they gave only a number, the currency is left unset here and filled in once the
+city is known (`with_budget_currency`): the traveler's home currency if known, else the
+destination's.
 """
 
 import json
 from datetime import date, time
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
@@ -17,6 +21,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from backend.config import get_settings
 from backend.harness import prompts
 from backend.llm.gateway import ChatClient, Ledger
+from backend.money import Money, is_currency
 
 
 class TripConstraints(BaseModel):
@@ -24,7 +29,8 @@ class TripConstraints(BaseModel):
     start_date: date
     nights: int = Field(ge=1, le=14)
     travelers: int = Field(default=1, ge=1, le=12)
-    budget_cents: int | None = Field(default=None, ge=0)
+    budget_amount: Decimal | None = Field(default=None, ge=0)  # in major units, as stated
+    budget_currency: str | None = None  # ISO 4217; None until known
     interests: list[str] = []
     lodging_prefs: list[str] = []
     day_start: time = time(9, 0)
@@ -36,7 +42,24 @@ class TripConstraints(BaseModel):
     def _day_window(self) -> "TripConstraints":
         if self.day_start >= self.day_end:
             raise ValueError("day_start must be before day_end")
+        if self.budget_currency is not None and not is_currency(self.budget_currency):
+            raise ValueError(
+                f"budget_currency must be an ISO 4217 code, not {self.budget_currency!r}"
+            )
         return self
+
+    @property
+    def budget(self) -> Money | None:
+        """The budget as money, once its currency is known."""
+        if self.budget_amount is None or self.budget_currency is None:
+            return None
+        return Money.of(self.budget_amount, self.budget_currency)
+
+    def with_budget_currency(self, currency: str) -> "TripConstraints":
+        """A budget given without a currency is in `currency`. Unchanged otherwise."""
+        if self.budget_amount is None or self.budget_currency is not None:
+            return self
+        return self.model_copy(update={"budget_currency": currency})
 
 
 class ClarificationNeeded(Exception):
@@ -57,7 +80,8 @@ PARSE_SCHEMA: dict[str, Any] = {
         "start_date": {"type": "string"},
         "nights": {"type": "integer"},
         "travelers": {"type": "integer"},
-        "budget_usd": {"type": ["number", "null"]},
+        "budget_amount": {"type": ["number", "null"]},
+        "budget_currency": {"type": ["string", "null"]},
         "interests": _STRING_LIST,
         "lodging_prefs": _STRING_LIST,
         "day_start": {"type": "string"},
@@ -119,13 +143,15 @@ def parse_request(
 
 
 def to_constraints(data: dict[str, Any]) -> TripConstraints:
-    budget = data.get("budget_usd")
+    budget = data.get("budget_amount")
+    currency = data.get("budget_currency")
     return TripConstraints(
         city=data["city"].strip(),
         start_date=date.fromisoformat(data["start_date"]),
         nights=data["nights"],
         travelers=data["travelers"],
-        budget_cents=None if budget is None else round(float(budget) * 100),
+        budget_amount=None if budget is None else Decimal(str(budget)),
+        budget_currency=None if budget is None or not currency else str(currency).strip().upper(),
         interests=[s.strip() for s in data["interests"] if s.strip()],
         lodging_prefs=[s.strip() for s in data["lodging_prefs"] if s.strip()],
         day_start=time.fromisoformat(data["day_start"]),

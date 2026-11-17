@@ -94,7 +94,7 @@ async def test_queued_trip_to_saved_plan(
     assert (saved["status"], saved["outcome"], saved["mode"]) == ("done", "planned", "full")
     assert saved["has_city"] and saved["finished"] and saved["attempts"] == 1
     assert saved["explanation"] == "Two days of jazz and history."
-    assert saved["prompt_versions"]["explain"] == "explain@v5"
+    assert saved["prompt_versions"]["explain"] == "explain@v6"
     assert events(conn, trip_id) == [
         (1, "parsed"),
         (2, "retrieved"),

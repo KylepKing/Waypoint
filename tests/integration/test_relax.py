@@ -11,6 +11,7 @@ import psycopg
 from backend.harness.constraints import TripConstraints
 from backend.harness.orchestrator import plan_request
 from backend.harness.tools import TripState, search_places
+from backend.money import Money
 from backend.retrieval.repository import PlaceRepository
 from tests.harness.fake_llm import FakeLLM, as_json, text, tools
 from tests.integration.test_orchestrator import PARSED, REQUEST, search
@@ -50,7 +51,7 @@ def explained_facts(llm: FakeLLM) -> dict[str, Any]:
 
 
 def price(conn: psycopg.Connection[Any], place_id: str, cents: int) -> None:
-    conn.execute("UPDATE places SET price_cents = %s WHERE id = %s", (cents, place_id))
+    conn.execute("UPDATE places SET price_minor = %s WHERE id = %s", (cents, place_id))
 
 
 def test_a_must_include_place_closed_on_the_trip_is_planned_without(
@@ -85,7 +86,8 @@ def test_over_budget_looks_beyond_the_lodging_preferences(
     parsed = {
         **PARSED,
         "nights": 1,
-        "budget_usd": 100,
+        "budget_amount": 100,
+        "budget_currency": None,
         "lodging_prefs": ["quiet"],
         "must_include": [],
     }
@@ -104,10 +106,12 @@ def test_over_budget_leaves_out_the_priciest_must_include_place(
     price(conn, city["Lakeside Inn"], 30_000)
     price(conn, city["Far Hotel"], 5_000)
     price(conn, city["Blue Note Cellar"], 8_000)
-    parsed = {**PARSED, "nights": 1, "budget_usd": 100}
+    parsed = {**PARSED, "nights": 1, "budget_amount": 100, "budget_currency": None}
     outcome = plan(conn, agent_plans(parsed))
     assert (outcome.status, outcome.mode) == ("planned", "full")
-    assert outcome.relaxed == ["left out Blue Note Cellar, whose $80 entry didn't fit the budget"]
+    assert outcome.relaxed == [
+        "left out Blue Note Cellar, whose $80.00 entry didn't fit the budget"
+    ]
     visited = {s.place_id for d in outcome.result.days for s in d.stops}
     assert city["Blue Note Cellar"] not in visited
 
@@ -117,7 +121,9 @@ def test_the_budget_itself_is_never_relaxed(
 ) -> None:
     price(conn, city["Lakeside Inn"], 30_000)
     price(conn, city["Far Hotel"], 5_000)
-    llm = agent_plans({**PARSED, "nights": 1, "budget_usd": 10, "must_include": []})
+    llm = agent_plans(
+        {**PARSED, "nights": 1, "budget_amount": 10, "budget_currency": None, "must_include": []}
+    )
     llm.replies[-1] = text("")  # an empty explanation falls back to the template
     outcome = plan(conn, llm)
     assert outcome.status == "infeasible" and outcome.relaxed == []
@@ -168,3 +174,45 @@ def test_a_nearby_search_with_too_little_widens_its_radius_once(
     assert search_places(state, {**args, "radius_m": 100})["results"] == []
     # As many as asked for: left alone.
     assert "widened" not in search_places(state, {**args, "radius_m": 1000, "limit": 1})
+
+
+def plan_for(conn: psycopg.Connection[Any], llm: FakeLLM, **kw: Any) -> Any:
+    repo = PlaceRepository(conn, TopicEmbedder())
+    return plan_request(REQUEST, llm, repo, straight_line_times(conn), today=date(2031, 6, 1), **kw)
+
+
+def test_a_budget_without_a_currency_is_in_the_destinations_and_applied(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    llm = agent_plans({**PARSED, "budget_amount": 900, "budget_currency": None})
+    outcome = plan_for(conn, llm)
+    assert outcome.constraints.budget == Money(90_000, "USD")  # Lakeside's currency
+    assert (outcome.mode, outcome.fallbacks) == ("full", [])
+    facts = explained_facts(llm)
+    assert facts["budget_applied"] is True
+
+
+def test_a_budget_without_a_currency_is_in_the_travelers_own_when_known(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    llm = agent_plans({**PARSED, "budget_amount": 900, "budget_currency": None})
+    outcome = plan_for(conn, llm, home_currency="EUR")
+    assert outcome.constraints.budget == Money(90_000, "EUR")
+    assert outcome.home_currency == "EUR"
+
+
+def test_a_budget_in_another_currency_is_left_out_and_the_plan_degraded(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    # Until exchange rates exist (decision 9.2), yen can't be compared with Lakeside's dollars.
+    price(conn, city["Lakeside Inn"], 30_000)
+    llm = agent_plans({**PARSED, "budget_amount": 1000, "budget_currency": "JPY"})
+    outcome = plan_for(conn, llm)
+    assert (outcome.status, outcome.mode, outcome.fallbacks) == (
+        "planned",
+        "degraded",
+        ["currency"],
+    )
+    assert "budget is in JPY but prices here are in USD" in outcome.failure_reason
+    assert outcome.result.binding_constraint is None  # ¥1,000 would never cover $300 a night
+    assert explained_facts(llm)["budget_applied"] is False

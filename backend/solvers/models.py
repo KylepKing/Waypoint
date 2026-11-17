@@ -68,7 +68,7 @@ class Candidate:
     location: Location
     visit_minutes: Minutes  # the place's visit_min_minutes
     value: int  # interest match, 0-100; higher is more worth fitting in
-    price_cents: int = 0  # estimated cost per traveler; 0 for free
+    price_minor: int = 0  # estimated cost per traveler; 0 for free
     windows: Mapping[date, tuple[TimeWindow, ...]] = field(default_factory=dict)
     must_include: bool = False
     # A place to eat: visited only inside one of the trip's meal slots, at most one per slot a day.
@@ -80,7 +80,7 @@ class Hotel:
     place_id: str
     name: str
     location: Location
-    price_cents_per_night: int = 0  # per room
+    price_minor_per_night: int = 0  # per room
 
 
 @dataclass(frozen=True)
@@ -102,8 +102,11 @@ class TripSpec:
     day_start: Minutes = 9 * 60
     day_end: Minutes = 22 * 60
     travelers: int = 1
-    budget_cents: int | None = None
+    budget_minor: int | None = None
     meals: tuple[MealSlot, ...] = DEFAULT_MEALS  # () turns the meal rule off
+    # ISO 4217 of the budget and every price handed to the solvers: one currency, converted
+    # before solving. None when nothing is priced.
+    currency: str | None = None
 
     def __post_init__(self) -> None:
         if not self.dates:
@@ -162,7 +165,7 @@ class SolveResult:
     dropped: tuple[DroppedStop, ...]
     binding_constraint: str | None = None
     hotel_id: str | None = None
-    cost_cents: int = 0
+    cost_minor: int = 0
     solver: Literal["routing", "greedy"] = "routing"
 
     @property

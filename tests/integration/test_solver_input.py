@@ -32,8 +32,8 @@ def make_lakeside(conn: psycopg.Connection[Any]) -> dict[str, str]:
     restaurant, and two hotels. Returns name -> id."""
     with conn.cursor() as cur:
         city_id = cur.execute(
-            "INSERT INTO cities (slug, name, country, timezone, snapshot_date)"
-            " VALUES ('lakeside', 'Lakeside', 'XX', 'UTC', '2031-01-01') RETURNING id"
+            "INSERT INTO cities (slug, name, country, timezone, currency, snapshot_date)"
+            " VALUES ('lakeside', 'Lakeside', 'XX', 'UTC', 'USD', '2031-01-01') RETURNING id"
         ).fetchone()[0]  # type: ignore[index]
         ids = {
             "Blue Note Cellar": add_place(

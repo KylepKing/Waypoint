@@ -70,6 +70,8 @@ class City(Base):
     name: Mapped[str] = mapped_column(Text)
     country: Mapped[str] = mapped_column(Text)
     timezone: Mapped[str] = mapped_column(Text)  # IANA, e.g. 'Europe/Lisbon'
+    # Not in the spec: ISO 4217, from the country (backend/money.py). Its places' prices are in it.
+    currency: Mapped[str] = mapped_column(Text)
     snapshot_date: Mapped[date] = mapped_column(Date)
     # Not in the spec: the OSRM walking graph that covers the city (an extract's name), so its
     # places are routed by the right router. None: no graph, so walking times are estimated.
@@ -113,7 +115,7 @@ class Place(Base):
     description_source_url: Mapped[str | None] = mapped_column(Text)
     visit_min_minutes: Mapped[int] = mapped_column(Integer, server_default="30")
     visit_max_minutes: Mapped[int] = mapped_column(Integer, server_default="90")
-    price_cents: Mapped[int | None] = mapped_column(Integer)
+    price_minor: Mapped[int | None] = mapped_column(Integer)  # in its city's currency
     # Not in the spec: the raw OSM inputs, so parsing and descriptions can be re-derived without
     # re-ingesting. opening_hours_raw stays set even when the parser rejects it.
     opening_hours_raw: Mapped[str | None] = mapped_column(Text)
@@ -301,12 +303,17 @@ class Trip(Base):
     # fallback-rate metric (eval/fallback_rate.py).
     fallbacks: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    # Not in the spec: the traveler's own currency (ISO 4217), when known, for showing prices.
+    home_currency: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TripConstraints(Base):
     __tablename__ = "trip_constraints"
+    __table_args__ = (
+        CheckConstraint("(budget_minor IS NULL) = (budget_currency IS NULL)", "budget_currency"),
+    )
 
     trip_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("trips.id", ondelete="CASCADE"), primary_key=True
@@ -314,7 +321,8 @@ class TripConstraints(Base):
     start_date: Mapped[date] = mapped_column(Date)
     nights: Mapped[int] = mapped_column(Integer)
     travelers: Mapped[int] = mapped_column(Integer, server_default="1")
-    budget_cents: Mapped[int | None] = mapped_column(Integer)
+    budget_minor: Mapped[int | None] = mapped_column(Integer)
+    budget_currency: Mapped[str | None] = mapped_column(Text)  # ISO 4217, with budget_minor
     day_start: Mapped[time] = mapped_column(Time, server_default="09:00")
     day_end: Mapped[time] = mapped_column(Time, server_default="22:00")
     interests: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))

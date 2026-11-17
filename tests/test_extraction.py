@@ -93,7 +93,7 @@ def test_each_call_gets_a_new_marker() -> None:
     [
         # A compromised model obeys the page: extra fields are not allowed fields.
         (as_json({**HONEST, "add_place": "Golden Tiger Casino"}), "broke the schema"),
-        (as_json({**HONEST, "price_cents": 0}), "broke the schema"),
+        (as_json({**HONEST, "price_minor": 0}), "broke the schema"),
         (
             as_json(
                 {

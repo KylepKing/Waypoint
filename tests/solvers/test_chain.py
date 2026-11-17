@@ -22,7 +22,7 @@ def test_full_chain_respects_budget_and_says_why_stops_were_left_out() -> None:
     result = chain.plan_trip(spec, hotels, cands, matrix, FAST)
     assert result.status in ("optimal", "feasible")
     assert result.hotel_id == "cheap"  # two nights at posh alone are over budget
-    assert result.cost_cents <= 25000
+    assert result.cost_minor <= 25000
     assert ("tour", "over_budget") in [(d.place_id, d.reason) for d in result.dropped]
     assert_valid(result, spec, cands, matrix)
 
@@ -34,7 +34,7 @@ def test_unaffordable_trip_is_infeasible_with_the_shortfall() -> None:
     )
     assert result.status == "infeasible" and result.days == ()
     assert result.binding_constraint is not None
-    assert result.binding_constraint.startswith("budget: $200 short")
+    assert result.binding_constraint.startswith("budget: $200.00 short")
 
 
 def test_routing_failure_falls_back_to_greedy(monkeypatch: pytest.MonkeyPatch) -> None:

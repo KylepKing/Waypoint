@@ -19,8 +19,8 @@ DAY = date(2031, 6, 2)  # a Monday
 
 def add_city(cur: psycopg.Cursor[Any], slug: str) -> object:
     row = cur.execute(
-        "INSERT INTO cities (slug, name, country, timezone, snapshot_date)"
-        " VALUES (%s, %s, 'XX', 'UTC', '2031-01-01') RETURNING id",
+        "INSERT INTO cities (slug, name, country, timezone, currency, snapshot_date)"
+        " VALUES (%s, %s, 'XX', 'UTC', 'USD', '2031-01-01') RETURNING id",
         (slug, slug.title()),
     ).fetchone()
     assert row is not None
@@ -31,7 +31,7 @@ def add_place(
     cur: psycopg.Cursor[Any], city: object, name: str, price: int | None = None
 ) -> object:
     row = cur.execute(
-        "INSERT INTO places (city_id, osm_id, name, category, location, price_cents)"
+        "INSERT INTO places (city_id, osm_id, name, category, location, price_minor)"
         " VALUES (%s, %s, %s, 'attraction', 'SRID=4326;POINT(0 0)', %s) RETURNING id",
         (city, f"node/{name}", name, price),
     ).fetchone()

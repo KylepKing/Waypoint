@@ -27,6 +27,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.prepared import PreparedGeometry, prep
 
 from backend.db.session import sync_database_url
+from backend.money import currency_for_country
 from backend.pipeline import parse_hours
 from backend.pipeline.cities import CITIES, CityDefinition
 from backend.pipeline.osm_tags import (
@@ -194,12 +195,13 @@ def load(
     with conn.cursor() as cur:
         city_id = cur.execute(
             """
-            INSERT INTO cities (slug, name, country, timezone, snapshot_date, bbox, routing_graph)
-            VALUES (%s, %s, %s, %s, %s, ST_GeogFromWKB(%s), %s)
+            INSERT INTO cities (slug, name, country, timezone, currency, snapshot_date, bbox,
+                                routing_graph)
+            VALUES (%s, %s, %s, %s, %s, %s, ST_GeogFromWKB(%s), %s)
             ON CONFLICT (slug) DO UPDATE SET
               name = EXCLUDED.name, country = EXCLUDED.country, timezone = EXCLUDED.timezone,
-              snapshot_date = EXCLUDED.snapshot_date, bbox = EXCLUDED.bbox,
-              routing_graph = EXCLUDED.routing_graph
+              currency = EXCLUDED.currency, snapshot_date = EXCLUDED.snapshot_date,
+              bbox = EXCLUDED.bbox, routing_graph = EXCLUDED.routing_graph
             RETURNING id
             """,
             (
@@ -207,6 +209,7 @@ def load(
                 city.name,
                 city.country,
                 city.timezone,
+                currency_for_country(city.country, snapshot),
                 snapshot,
                 shapely.box(*boundary.bounds).wkb,
                 city.routing_graph,

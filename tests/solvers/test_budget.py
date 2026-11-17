@@ -22,7 +22,7 @@ def test_picks_the_most_valuable_set_that_fits() -> None:
     assert ids(option) == {"mid1", "mid2"}  # 120 value for $80 beats 90 for $80
     assert isinstance(option, BudgetOption)
     assert [c.place_id for c in option.over_budget] == ["pricey"]
-    assert option.cost_cents == 10000
+    assert option.cost_minor == 10000
 
 
 def test_exact_to_the_cent() -> None:
@@ -34,7 +34,7 @@ def test_travelers_and_nights_multiply() -> None:
     spec = trip(MON, TUE, budget=2 * 10000 + 2 * 3000, travelers=2)
     option = budget.pack(spec, hotel(price=10000), [place("tour", price=3000)])
     assert ids(option) == {"tour"}
-    assert isinstance(option, BudgetOption) and option.cost_cents == spec.budget_cents
+    assert isinstance(option, BudgetOption) and option.cost_minor == spec.budget_minor
 
 
 def test_must_include_and_free_stops_are_always_kept() -> None:
@@ -51,9 +51,9 @@ def test_shortfall_names_the_cheapest_hotel_and_the_gap() -> None:
     spec = trip(MON, TUE, budget=20000)
     result = budget.options(spec, hotels, [place("must", price=5000, must=True)])
     assert isinstance(result, Shortfall)
-    assert result.short_by_cents == 2 * 9000 + 5000 - 20000
+    assert result.short_by_minor == 2 * 9000 + 5000 - 20000
     assert result.binding_constraint.startswith(
-        "budget: $30 short for the nights at the cheapest hotel (Motel)"
+        "budget: $30.00 short for the nights at the cheapest hotel (Motel)"
     )
 
 

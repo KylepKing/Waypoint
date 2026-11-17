@@ -32,6 +32,12 @@ def start(conn: psycopg.Connection[Any], trip_id: str) -> str | None:
     return None if row is None else str(row[0])
 
 
+def home_currency(conn: psycopg.Connection[Any], trip_id: str) -> str | None:
+    """The traveler's own currency (ISO 4217), if it was known when the trip was created."""
+    row = conn.execute("SELECT home_currency FROM trips WHERE id = %s", (trip_id,)).fetchone()
+    return None if row is None or row[0] is None else str(row[0])
+
+
 def record_event(
     conn: psycopg.Connection[Any], trip_id: str, event_type: str, detail: str
 ) -> int | None:
@@ -98,15 +104,17 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
         if (c := outcome.constraints) is not None:
             conn.execute(
                 "INSERT INTO trip_constraints (trip_id, start_date, nights, travelers,"
-                " budget_cents, day_start, day_end, interests, lodging_prefs, must_include,"
+                " budget_minor, budget_currency, day_start, day_end, interests, lodging_prefs,"
+                " must_include,"
                 " must_avoid)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     trip_id,
                     c.start_date,
                     c.nights,
                     c.travelers,
-                    c.budget_cents,
+                    None if c.budget is None else c.budget.minor,
+                    None if c.budget is None else c.budget.currency,
                     c.day_start,
                     c.day_end,
                     json.dumps(c.interests),

@@ -59,7 +59,7 @@ def place(
         location=at(east_m, north_m),
         visit_minutes=visit,
         value=value,
-        price_cents=price,
+        price_minor=price,
         windows=ALL_DAY if windows is None else windows,
         must_include=must,
         meal=meal,
@@ -97,12 +97,13 @@ def trip(
     budget: int | None = None,
     travelers: int = 1,
     meals: tuple[MealSlot, ...] = DEFAULT_MEALS,
+    currency: str | None = "USD",
 ) -> TripSpec:
     def m(t: str) -> int:
         clock = time.fromisoformat(t)
         return clock.hour * 60 + clock.minute
 
-    return TripSpec(dates or (MON,), m(start), m(end), travelers, budget, meals)
+    return TripSpec(dates or (MON,), m(start), m(end), travelers, budget, meals, currency)
 
 
 def assert_valid(
@@ -142,7 +143,7 @@ def assert_valid(
         back = matrix.minutes(here, day.hotel_id)
         assert back is not None and now + back <= spec.day_end, f"{day.date}: back after day_end"
         assert day.travel_minutes == walked + back
-    if spec.budget_cents is not None and result.status in ("optimal", "feasible"):
-        assert result.cost_cents <= spec.budget_cents
+    if spec.budget_minor is not None and result.status in ("optimal", "feasible"):
+        assert result.cost_minor <= spec.budget_minor
     planned = seen | {d.place_id for d in result.dropped}
     assert planned >= {c.place_id for c in candidates}, "a candidate is neither planned nor dropped"
