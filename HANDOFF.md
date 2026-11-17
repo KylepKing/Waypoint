@@ -294,8 +294,8 @@ a New Orleans assumption, and dates are evaluated in the place's city timezone. 
 - **8b.3** Wikivoyage descriptions for on-demand cities via the MediaWiki API (CC BY-SA, keep URLs).
 - **8b.4** Hours for shortlisted places OSM has none for (Phase 8 web provider and extractor),
   since retrieval only returns places with hours; estimated walking times labeled in the response
-  and the checker. Decision 8 says LLM estimates for walking times; the free straight-line x 1.3
-  estimate already runs for cities without a graph. Which to use is the user's call.
+  and the checker. Walking times use the straight-line x 1.3 estimate that already runs for
+  cities without a graph (user decision 2026-11-17, replacing LLM estimates in decision 8).
 
 ---
 

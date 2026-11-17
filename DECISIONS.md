@@ -18,7 +18,7 @@ questions the same day.
 | 5 | Models | `anthropic/claude-opus-5` primary, `anthropic/claude-haiku-4.5` for extraction — **via OpenRouter** |
 | 6 | Frontend | Port `index.html` to React + Vite + Tailwind + TanStack Query |
 | 7 | Map tiles | CARTO for dev, behind `VITE_MAP_TILE_URL`; provider chosen at launch |
-| 8 | Uncovered cities | Built on demand from online sources, then planned by the same pipeline; walking times are LLM estimates, labeled as such; paid lookups capped |
+| 8 | Uncovered cities | Built on demand from online sources, then planned by the same pipeline; walking times are straight-line estimates, labeled as such; paid lookups capped |
 | 9 | Currency | Prices in the destination's currency, plus the equivalent in the user's home currency, detected from their region |
 | 10 | Multi-city trips | **Proposed, questions answered:** a trip is an ordered list of legs (city, dates, hotel each), up to 5 legs and 21 nights, with estimated ground and air transfers (durations and prices) |
 
@@ -232,7 +232,7 @@ Three kinds of city, from best data to least:
 |---|---|---|---|
 | How it gets data | Offline pipeline: OSM extract, Wikivoyage, OSRM graph (Phase 2) | Built during the first request for it, from online sources (below) | None |
 | Opening hours | OSM, checked live before solving (Phase 8) | OSM first, then a web search for the shortlist (Phase 8 extractor); Google Places off by default | Not checked |
-| Walking times | Real, from our OSRM graph | **LLM estimates, labeled as estimates** | Not checked |
+| Walking times | Real, from our OSRM graph | **Straight-line estimates, labeled as estimates** | Not checked |
 | Solver, budget, checker | Yes | Yes | No |
 | When | Default | The city isn't curated | Even the on-demand build failed |
 
@@ -254,8 +254,10 @@ resort on the degradation ladder.
    3. **Google Places is off by default.** When it is enabled, it is a provider like the others and
       stays under the lookup caps below.
    A place none of these can confirm is kept but marked unverified, the same as at the lookup cap.
-3. **Walking times**: estimated by the LLM, with no routing API calls (user decision: no paid
-   routing for cities we don't have). Stored as `travel_times` rows marked as estimates.
+3. **Walking times**: estimated from straight-line distance times a detour factor (1.3) at an
+   unhurried walking pace (80 m a minute), with no routing API calls and no model calls (user
+   decisions: no paid routing for cities we don't have, 2026-10-20; straight-line rather than LLM
+   estimates, 2026-11-17). Held in memory for the plan, never stored as real `travel_times`.
 4. **Plan** with the same retrieval, solver chain and checker.
 5. **Save** what was gathered, so the next request for that city is fast. A city asked for often can
    later be promoted to curated by running the full offline pipeline for it.
@@ -272,9 +274,12 @@ rather than downgrade silently (the spec's rule for basic mode):
 - Opening hours, budget and the rest of the solver's guarantees still apply, since they rest on
   gathered data, not on the estimates.
 
-An LLM estimate is a judgment call that can be off by a wide margin for an unfamiliar street grid. If
-estimates prove unreliable, a free alternative that still makes no API calls is straight-line distance
-times a detour factor; that is a change to this decision, not part of it.
+Why straight-line rather than LLM estimates (changed 2026-11-17, user decision): it is free,
+gives the same answer every time, and can be tested, while an LLM estimate costs a call per set of
+pairs and can be off by a wide margin for an unfamiliar street grid with no way to check it. It is
+the same estimate Waypoint already uses when the routing service is down. It can be wrong where the
+streets don't follow the straight line (rivers, highways, hills); that is why times are labeled as
+estimates. A free OSRM graph per on-demand city would make them real, at the cost of build time.
 
 ### Other notes
 
