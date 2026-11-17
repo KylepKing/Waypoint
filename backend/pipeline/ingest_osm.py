@@ -12,7 +12,7 @@ import json
 import logging
 import time as clock
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
@@ -156,12 +156,16 @@ class HoursRows:
 
 def build_hours(places: list[Place], city: CityDefinition, snapshot: date) -> HoursRows:
     end = snapshot + timedelta(days=HOURS_HORIZON_DAYS)
-    public_holidays = holidays.country_holidays(
-        city.country,
-        subdiv=city.holiday_subdivision,
-        years=range(snapshot.year, end.year + 1),
-        observed=False,
-    )
+    try:
+        public_holidays: Container[date] = holidays.country_holidays(
+            city.country,
+            subdiv=city.holiday_subdivision,
+            years=range(snapshot.year, end.year + 1),
+            observed=False,
+        )
+    except NotImplementedError:  # a country the holidays package doesn't cover: `PH` never matches
+        logger.warning("no public holidays known for %s", city.country)
+        public_holidays = frozenset()
     rows = HoursRows()
     for place in places:
         raw = place.tags.get("opening_hours")
@@ -271,6 +275,8 @@ def _load_places(cur: psycopg.Cursor[Any], city_id: object, places: list[Place])
         "DELETE FROM places WHERE city_id = %s AND osm_id NOT IN (SELECT osm_id FROM stage_places)",
         (city_id,),
     )
+    # Dropped now, not only at commit, so a second load in the same transaction can stage again.
+    cur.execute("DROP TABLE stage_places")
 
 
 def _load_hours(cur: psycopg.Cursor[Any], place_ids: dict[str, object], hours: HoursRows) -> None:
@@ -333,6 +339,7 @@ def _load_features(
         """,
         (city_id,),
     )
+    cur.execute("DROP TABLE stage_features")
 
 
 def _dedupe(features: list[tuple[str, str, bytes]]) -> Iterator[tuple[str, str, bytes]]:
@@ -360,6 +367,7 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     city: CityDefinition = CITIES[args.city]
+    assert city.extract is not None, "curated cities have an extract"
     pbf = RAW_DATA / city.extract
     started = clock.monotonic()
 

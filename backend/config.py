@@ -68,6 +68,15 @@ class Settings(BaseSettings):
     # The request header the hosting edge puts the visitor's country in (e.g. CF-IPCountry,
     # CloudFront-Viewer-Country). Unset: not behind such an edge, so the header isn't trusted.
     edge_country_header: str | None = None
+    # --- on-demand cities (decision 8) ---
+    on_demand_overpass_timeout_seconds: int = Field(default=180, gt=0)
+    # Public Overpass servers, tried in order when one is busy
+    # (https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances).
+    overpass_urls: list[str] = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+    ]
     # --- exchange rates (decision 9) ---
     fx_url: str = "https://open.er-api.com/v6/latest/USD"
     fx_timeout_seconds: float = Field(default=10, gt=0)

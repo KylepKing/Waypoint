@@ -1,0 +1,172 @@
+"""The on-demand build's lookups against fake Nominatim and Overpass servers: which results count
+as a city, slugs for any script, and the Overpass queries. No network, no database."""
+
+from typing import Any
+
+import httpx
+import pytest
+
+from backend.config import get_settings
+from backend.pipeline.on_demand import (
+    USER_AGENT,
+    BuildFailed,
+    Located,
+    _lines_query,
+    _places_query,
+    fetch_extract,
+    geocode,
+)
+
+LISBON = {
+    "name": "Lisbon",
+    "display_name": "Lisbon, Portugal",
+    "addresstype": "city",
+    "osm_type": "relation",
+    "osm_id": 5400890,
+    "lat": "38.7077507",
+    "lon": "-9.1365919",
+    "boundingbox": ["38.6913994", "38.7967584", "-9.2298356", "-9.0863328"],
+    "address": {"city": "Lisbon", "country_code": "pt"},
+}
+
+
+def nominatim(results: list[dict[str, Any]], status: int = 200) -> httpx.Client:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["User-Agent"] == USER_AGENT  # Nominatim's policy
+        assert request.url.params["format"] == "jsonv2"
+        return httpx.Response(status, json=results)
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_geocoding_keeps_settlements_with_a_country() -> None:
+    street = {**LISBON, "addresstype": "road", "name": "Rua de Lisboa"}
+    nameless_country = {**LISBON, "address": {}}
+    found = geocode("Lisboa", nominatim([street, LISBON, nameless_country]))
+    assert found == [
+        Located(
+            name="Lisbon",
+            display_name="Lisbon, Portugal",
+            country="PT",
+            lat=38.7077507,
+            lon=-9.1365919,
+            bbox=(-9.2298356, 38.6913994, -9.0863328, 38.7967584),
+            osm_ref="relation/5400890",
+        )
+    ]
+
+
+def test_a_geocoder_failure_is_a_build_failure() -> None:
+    with pytest.raises(BuildFailed):
+        geocode("Lisbon", nominatim([], status=503))
+
+
+@pytest.mark.parametrize(
+    ("name", "country", "slug"),
+    [
+        ("Lisbon", "PT", "lisbon-pt"),
+        ("São Paulo", "BR", "sao-paulo-br"),
+        ("東京", "JP", "relation-1-jp"),
+    ],
+)
+def test_slugs_work_for_any_script(name: str, country: str, slug: str) -> None:
+    located = Located(name, name, country, 0, 0, (0, 0, 1, 1), "relation/1")
+    assert located.slug == slug
+
+
+def test_queries_use_the_city_boundary_or_else_its_box() -> None:
+    by_relation = Located("Lisbon", "", "PT", 0, 0, (-9.2, 38.6, -9.0, 38.8), "relation/5400890")
+    assert "area(id:3605400890)->.city;" in _places_query(by_relation)
+    assert 'nwr["amenity"]["amenity"!~"^(' in _places_query(by_relation)
+    assert "out center tags;" in _places_query(by_relation)
+    by_node = Located("Hamlet", "", "PT", 0, 0, (-9.2, 38.6, -9.0, 38.8), "node/42")
+    assert "area(" not in _places_query(by_node)
+    assert "(38.6,-9.2,38.8,-9.0)" in _lines_query(by_node)
+    assert "out geom;" in _lines_query(by_node)
+
+
+def overpass(places: list[dict[str, Any]], lines: list[dict[str, Any]] | int) -> httpx.Client:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) in get_settings().overpass_urls
+        query = httpx.QueryParams(request.content.decode())["data"]
+        if "out geom" in query:
+            if isinstance(lines, int):
+                return httpx.Response(lines)
+            return httpx.Response(200, json={"elements": lines})
+        return httpx.Response(200, json={"elements": places})
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+ELEMENTS: list[dict[str, Any]] = [
+    {
+        "type": "node",
+        "id": 1,
+        "lat": 38.71,
+        "lon": -9.14,
+        "tags": {"name": "Museu do Fado", "tourism": "museum"},
+    },
+    {
+        "type": "way",
+        "id": 2,
+        "center": {"lat": 38.70, "lon": -9.13},
+        "tags": {"name": "Cervejaria", "amenity": "restaurant"},
+    },
+    {"type": "node", "id": 3, "lat": 38.7, "lon": -9.1, "tags": {"amenity": "bar"}},  # no name
+    {"type": "way", "id": 4, "tags": {"name": "No centre", "tourism": "museum"}},
+]
+
+
+def test_places_and_features_come_through_the_curated_rules() -> None:
+    lines = [
+        {
+            "type": "way",
+            "id": 9,
+            "tags": {"highway": "primary"},
+            "geometry": [{"lat": 38.7, "lon": -9.14}, {"lat": 38.71, "lon": -9.13}],
+        }
+    ]
+    located = Located("Lisbon", "", "PT", 0, 0, (0, 0, 1, 1), "relation/5400890")
+    extract = fetch_extract(located, overpass(ELEMENTS, lines))
+    assert [(p.osm_id, p.category) for p in extract.places] == [
+        ("node/1", "attraction"),
+        ("way/2", "restaurant"),
+    ]
+    kinds = sorted(kind for _, kind, _ in extract.features)
+    assert kinds == ["bar", "poi", "poi", "poi", "road_major"]  # the unnamed bar still counts
+
+
+def test_without_street_lines_the_places_still_come_through() -> None:
+    located = Located("Lisbon", "", "PT", 0, 0, (0, 0, 1, 1), "relation/5400890")
+    extract = fetch_extract(located, overpass(ELEMENTS, 504))
+    assert len(extract.places) == 2
+
+
+def test_a_busy_overpass_server_is_skipped_for_the_next_one() -> None:
+    first, second = get_settings().overpass_urls[:2]
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        if str(request.url) == first:
+            return httpx.Response(502)
+        query = httpx.QueryParams(request.content.decode())["data"]
+        if "out geom" in query and str(request.url) == second:
+            # A timed-out query answers 200 with partial results and a remark: not good enough.
+            return httpx.Response(200, json={"elements": [], "remark": "runtime error: timed out"})
+        return httpx.Response(200, json={"elements": ELEMENTS if "center" in query else []})
+
+    located = Located("Lisbon", "", "PT", 0, 0, (0, 0, 1, 1), "relation/5400890")
+    extract = fetch_extract(located, httpx.Client(transport=httpx.MockTransport(handler)))
+    assert len(extract.places) == 2
+    assert asked[:2] == [first, second]  # the places query moved on from the 502
+    assert len(asked) == 5  # lines: 502, timed out, then the third server
+
+
+def test_a_query_overpass_rejects_stops_at_once() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text="parse error")
+
+    located = Located("Lisbon", "", "PT", 0, 0, (0, 0, 1, 1), "relation/5400890")
+    with pytest.raises(BuildFailed, match="rejected"):
+        fetch_extract(located, httpx.Client(transport=httpx.MockTransport(handler)))
