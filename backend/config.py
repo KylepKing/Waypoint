@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     # Overpass, before loading and embedding.
     on_demand_build_seconds: float = Field(default=900, gt=0)
     overpass_retry_seconds: float = Field(default=20, ge=0)  # pause before retrying busy servers
+    # A URL or email added to the User-Agent of on-demand builds. Nominatim and Wikimedia ask
+    # clients to give one, and Wikimedia rate-limits anonymous clients harder. Empty: none.
+    api_contact: str = ""
     # Public Overpass servers, tried in order when one is busy
     # (https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances).
     overpass_urls: list[str] = [

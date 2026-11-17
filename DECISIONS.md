@@ -432,7 +432,7 @@ complete and cheaper.
 | Live checks (Phase 8): findings from venue sites, search results, Places | Every finding logged in `verifications` | Applied only as exceptions on that trip's dates; confirmed regular hours never become the place's hours |
 | Evidence cache | In memory, 4 hours | Lost on restart; each worker process asks again |
 | Hours looked up for places OSM has none for (8b.4) | Not built yet | Would be paid for again on every trip |
-| Wikivoyage text for on-demand cities (8b.3) | Not built yet | Should be stored like curated descriptions |
+| Wikivoyage text for on-demand cities (8b.3) | Saved as the place's description, with page URL and fetch date | Nothing |
 
 ### The proposal
 

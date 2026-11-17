@@ -1,9 +1,10 @@
-"""Wikivoyage listings: read them from the dump, match them to OSM places. No database, no LLM."""
+"""Wikivoyage listings: read them from wikitext (the dump, or the live API in wikivoyage_api), match
+them to OSM places. No database, no LLM."""
 
 import bz2
 import math
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ MATCH_MIN_SCORE = 85
 # Within a few doors, names only need to share words ("The Roosevelt" / "Roosevelt Hotel").
 ADJACENT_M = 40
 NO_COORDINATES_MIN_SCORE = 92  # a listing without coordinates must match one place this well
+WIKIDATA_SCORE = 101.0  # same Wikidata item: above any name score (0-100)
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,7 @@ class Listing:
     lat: float | None
     lon: float | None
     content: str  # plain text, markup stripped
+    wikidata: str = ""  # "Q123": the item the listing is about, when its author gave one
 
     @property
     def url(self) -> str:
@@ -44,6 +47,7 @@ class PlaceRef:
     name: str
     lat: float
     lon: float
+    wikidata: str = ""  # the place's OSM wikidata tag, if any
 
 
 # --- reading the dump ----------------------------------------------------------------------------
@@ -86,6 +90,7 @@ def extract_listings(page: str, wikitext: str) -> list[Listing]:
                     lat=_coordinate(param("lat")),
                     lon=_coordinate(param("long")),
                     content=content,
+                    wikidata=_wikidata_id(param("wikidata")),
                 )
             )
     return listings
@@ -94,6 +99,17 @@ def extract_listings(page: str, wikitext: str) -> list[Listing]:
 def _plain(wikitext: str) -> str:
     text = mwparserfromhell.parse(wikitext).strip_code(normalize=True, collapse=True)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def wikidata_tag(tags: Mapping[str, str] | None) -> str:
+    """The Wikidata item an OSM object's tags name, or ''."""
+    return _wikidata_id((tags or {}).get("wikidata") or "")
+
+
+def _wikidata_id(value: str) -> str:
+    """'Q123' from a listing or tag value, or '' if it isn't one."""
+    value = value.strip().upper()
+    return value if re.fullmatch(r"Q\d+", value) else ""
 
 
 def _coordinate(value: str) -> float | None:
@@ -117,11 +133,20 @@ def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 def match(listings: Sequence[Listing], places: Sequence[PlaceRef]) -> dict[Any, Listing]:
     """place id -> its Wikivoyage listing. Each listing and each place is used at most once.
 
-    With coordinates, a listing matches a similarly named place within MATCH_RADIUS_M. Without
-    them, it needs a near-identical spelling (no shortened forms) that exactly one place has.
+    A listing and a place naming the same Wikidata item match whatever their names, ahead of any
+    other match. Otherwise, with coordinates, a listing matches a similarly named place within
+    MATCH_RADIUS_M; without them, it needs a near-identical spelling (no shortened forms) that
+    exactly one place has.
     """
     candidates: list[tuple[float, float, int, Any]] = []  # score, -distance, listing, place
+    by_wikidata: dict[str, list[Any]] = {}
+    for place in places:
+        if place.wikidata:
+            by_wikidata.setdefault(place.wikidata, []).append(place.id)
     for i, listing in enumerate(listings):
+        same_item = by_wikidata.get(listing.wikidata, []) if listing.wikidata else []
+        if len(same_item) == 1:
+            candidates.append((WIKIDATA_SCORE, 0.0, i, same_item[0]))
         names = [n for n in (listing.name, listing.alt) if n]
         if listing.lat is None or listing.lon is None:
             close = [

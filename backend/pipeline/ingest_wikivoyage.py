@@ -31,6 +31,7 @@ from backend.pipeline.wikivoyage import (
     city_pages,
     extract_listings,
     match,
+    wikidata_tag,
 )
 
 logger = logging.getLogger(__name__)
@@ -129,7 +130,8 @@ def main(argv: list[str] | None = None) -> None:
             (row[0],),
         ).fetchall()
 
-        matched = match(listings, [PlaceRef(p[0], p[1], p[5], p[6]) for p in places])
+        refs = [PlaceRef(p[0], p[1], p[5], p[6], wikidata_tag(p[3])) for p in places]
+        matched = match(listings, refs)
         by_id = {p[0]: p for p in places}
         logger.info("matched %d of %d places to a listing", len(matched), len(places))
         if args.dry_run:

@@ -7,15 +7,18 @@
     places    Overpass: tourism, amenity, leisure and historic objects in the city's area, through
               the same category rules (osm_tags) as curated cities
     features  Overpass: major roads and footways, for the aspect scores
-    load      the curated loader: places, opening hours (parse_hours), features; then descriptions
-              from tags, aspects and embeddings
+    load      the curated loader: places, opening hours (parse_hours), features
+    describe  Wikivoyage (wikivoyage_api): the city's article and districts, live; each listing
+              that matches a place becomes its description, as written (CC BY-SA, with the page
+              URL). Every other place gets a description from its tags. Then aspects, embeddings
 
 The city is saved with kind 'on_demand', its OSM id (so the next request for it in any language
 finds it), its currency from the country, and no routing graph: walking times between its places
-are estimates, and plans say so. Nothing here calls a model.
+are estimates, and plans say so. Nothing here calls a model. Wikivoyage is optional: a city
+without an article, or a build that can't reach it, still gets built.
 
 Both services are free and keyless, with usage policies this respects: Nominatim allows at most one
-request a second from an application that identifies itself (USER_AGENT) and asks that results be
+request a second from an application that identifies itself (user_agent()) and asks that results be
 cached (the city is saved, and never geocoded again by its OSM id); Overpass is shared, so a build
 makes two queries and waits for them. Public Overpass servers are often busy (429, 502, 504, or a
 "query timed out" remark with partial results), so each query tries OVERPASS_URLS in order, and
@@ -53,6 +56,8 @@ from backend.pipeline.osm_tags import (
     place_category,
     point_feature_kinds,
 )
+from backend.pipeline.wikivoyage import Listing, PlaceRef, extract_listings, match, wikidata_tag
+from backend.pipeline.wikivoyage_api import WikivoyageUnavailable, find_article, pages
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +86,7 @@ class Located:
     bbox: tuple[float, float, float, float]  # west, south, east, north
     osm_ref: str  # "relation/5400890": stable, so the city is found again in any language
     importance: float = 0.0  # Nominatim's 0..1 prominence, to tell a real alternative from noise
+    wikidata: str = ""  # "Q597": the city's Wikidata item, if OSM names one (finds its Wikivoyage)
 
     @property
     def slug(self) -> str:
@@ -103,10 +109,11 @@ def geocode(name: str, client: httpx.Client, limit: int = 5) -> list[Located]:
                 "q": name,
                 "format": "jsonv2",
                 "addressdetails": 1,
+                "extratags": 1,
                 "limit": limit,
                 "accept-language": "en",
             },
-            headers={"User-Agent": USER_AGENT},
+            headers={"User-Agent": user_agent()},
         )
         response.raise_for_status()
         results: list[dict[str, Any]] = response.json()
@@ -129,6 +136,7 @@ def geocode(name: str, client: httpx.Client, limit: int = 5) -> list[Located]:
                 bbox=(west, south, east, north),
                 osm_ref=f"{r['osm_type']}/{r['osm_id']}",
                 importance=float(r.get("importance") or 0.0),
+                wikidata=wikidata_tag(r.get("extratags")),
             )
         )
     return found
@@ -202,6 +210,7 @@ def build_city(
     ).fetchone()
     assert row is not None
     city_id = row[0]
+    from_wikivoyage = _wikivoyage(conn, city_id, located, client, deadline)
     described = _describe(conn, city_id, city.name)
     scored = aspects.compute(conn, city_id)
     embedded = embed_city(conn, city_id, encode, model_name)
@@ -209,6 +218,7 @@ def build_city(
         "places": len(extract.places),
         "with_hours": len({osm_id for osm_id, _ in hours.weekly}),
         "features": len(extract.features),
+        "wikivoyage": from_wikivoyage,
         "described": described,
         "embedded": embedded,
         **{f"aspect_{k}": v for k, v in scored.items()},
@@ -237,8 +247,50 @@ def embed_city(
     return len(rows)
 
 
+def _wikivoyage(
+    conn: psycopg.Connection[Any],
+    city_id: object,
+    located: Located,
+    client: httpx.Client,
+    deadline: float | None,
+) -> int:
+    """Descriptions from the city's Wikivoyage listings, for the places they match, stored as
+    written with their page URL and when they were fetched. If Wikivoyage fails partway, the
+    listings already read are still used."""
+    listings: list[Listing] = []
+    agent = user_agent()
+    try:
+        title = find_article(
+            located.name, located.lat, located.lon, located.wikidata, client, agent, deadline
+        )
+        if title is None:
+            logger.info("no Wikivoyage article for %s", located.display_name)
+            return 0
+        for page, text in pages(title, client, agent, deadline):
+            listings.extend(extract_listings(page, text))
+    except WikivoyageUnavailable as exc:
+        logger.warning("Wikivoyage for %s: %s (%d listings read)", located.name, exc, len(listings))
+    if not listings:
+        return 0
+    rows = conn.execute(
+        "SELECT id, name, ST_Y(location::geometry), ST_X(location::geometry), osm_tags"
+        " FROM places WHERE city_id = %s",
+        (city_id,),
+    ).fetchall()
+    refs = [PlaceRef(pid, name, lat, lon, wikidata_tag(tags)) for pid, name, lat, lon, tags in rows]
+    matched = match(listings, refs)
+    with conn.cursor() as cur:
+        cur.executemany(
+            "UPDATE places SET description = %s, description_source = 'wikivoyage',"
+            " description_source_url = %s, description_retrieved_at = now() WHERE id = %s",
+            [(listing.content, listing.url, pid) for pid, listing in matched.items()],
+        )
+    logger.info("Wikivoyage: %d listings, %d matched places", len(listings), len(matched))
+    return len(matched)
+
+
 def _describe(conn: psycopg.Connection[Any], city_id: object, city: str) -> int:
-    """A plain description from tags for every place without one (Wikivoyage comes later)."""
+    """A plain description from tags for every place without one."""
     rows = conn.execute(
         "SELECT id, name, category, osm_tags FROM places"
         " WHERE city_id = %s AND description IS NULL",
@@ -313,7 +365,7 @@ def _ask(
 ) -> list[dict[str, Any]] | None:
     """One server's full answer, or None (with the problem noted) if it couldn't give one."""
     try:
-        response = client.post(url, data={"data": query}, headers={"User-Agent": USER_AGENT})
+        response = client.post(url, data={"data": query}, headers={"User-Agent": user_agent()})
         if response.status_code == 400:
             raise BuildFailed(f"Overpass rejected the query: {response.text[:200]}")
         response.raise_for_status()
@@ -327,6 +379,12 @@ def _ask(
         return None
     elements: list[dict[str, Any]] = body.get("elements") or []
     return elements
+
+
+def user_agent() -> str:
+    """USER_AGENT, with the operator's contact (API_CONTACT) when one is set."""
+    contact = get_settings().api_contact.strip()
+    return f"{USER_AGENT[:-1]}; {contact})" if contact else USER_AGENT
 
 
 def _room(deadline: float | None, seconds: float) -> bool:
