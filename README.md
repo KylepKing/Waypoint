@@ -130,8 +130,16 @@ docker compose run --rm dev lint-imports
 docker compose run --rm dev pytest
 ```
 
-The same four checks run as a git pre-commit hook. Install it once with
-`uv run python -m pre_commit install`.
+The same four checks run as a git pre-commit hook (`.githooks/pre-commit`), in the `dev` container,
+so it needs Docker running but no Python on the host. Install it once per clone (every worktree
+shares it):
+
+```bash
+cp .githooks/pre-commit "$(git rev-parse --git-common-dir)/hooks/pre-commit"
+```
+
+It only checks, never edits: if ruff or ruff format fails, fix with `docker compose run --rm dev
+ruff check --fix <files>` or `ruff format <files>`, stage and commit again.
 
 Why a container rather than `uv run` on the host: Windows Smart App Control blocks the compiled modules
 inside mypy and SQLAlchemy, and the console-script `.exe` shims uv creates in `.venv`. `uv sync` on the

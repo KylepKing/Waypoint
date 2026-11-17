@@ -1,0 +1,25 @@
+#!/bin/sh
+# Runs the commit checks in the `dev` container: ruff check and ruff format --check on the staged
+# Python files, then mypy and import-linter on the whole project. Nothing runs on the host's Python,
+# which Windows Smart App Control blocks. Checks only: it never edits files, so a failure tells you
+# what to fix (e.g. `docker compose run --rm dev ruff format <file>`), then stage and commit again.
+#
+# Install (once per clone; every worktree shares it):
+#   cp .githooks/pre-commit "$(git rev-parse --git-common-dir)/hooks/pre-commit"
+
+files=$(git diff --cached --name-only --diff-filter=ACMR -- '*.py')
+if [ -z "$files" ]; then
+    exit 0
+fi
+
+if ! docker info > /dev/null 2>&1; then
+    echo "pre-commit: Docker isn't running, so the checks can't run. Start Docker Desktop and" >&2
+    echo "commit again." >&2
+    exit 1
+fi
+
+echo "pre-commit: ruff, ruff format, mypy and import-linter in the dev container..."
+# shellcheck disable=SC2086  # one file per word: Python files here have no spaces
+exec docker compose run --rm -T dev sh -c '
+    ruff check "$@" && ruff format --check "$@" && mypy && lint-imports
+' checks $files

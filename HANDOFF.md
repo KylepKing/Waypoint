@@ -68,10 +68,11 @@ After changing `pyproject.toml`/`uv.lock` or app code the running services use:
 `docker compose build api worker`, then `docker compose up -d --no-build api worker` from the main
 checkout (the worker mounts `./data`, which lives only there, not in worktrees).
 
-**The pre-commit hook is sometimes blocked:** it runs `.venv\Scripts\python.exe` on the host, and
-Smart App Control intermittently refuses it ("Permission denied"); a retry later can work. The
-checks it runs pass in Docker too. PR #28 was committed with `--no-verify` once, with the user's
-OK. Don't skip the hook without asking.
+**The pre-commit hook runs in Docker:** `.githooks/pre-commit` (installed into the shared
+`.git/hooks/`) runs ruff, ruff format, mypy and import-linter in the `dev` container, so Smart App
+Control can't block it; it needs Docker running. It replaced the `pre-commit` framework, whose
+launcher used the host's `.venv` Python and was refused; PRs #28 and #34 were committed with
+`--no-verify` because of that, with the user's OK. Don't skip the hook without asking.
 
 ### Useful commands
 ```bash

@@ -306,7 +306,9 @@ VITE_MAP_TILE_ATTRIBUTION=
       Three contracts so far (pure solvers, nothing imports the harness, api never reaches solvers). The
       "only the gateway calls a provider" rule gets its contract in Phase 6, once the `openai` SDK exists.
       `jobs/` is exempt from "nothing imports the harness" — its worker tasks are what run it.
-- [x] **[P1] `pre-commit`** running ruff, mypy, and import-linter. Faster feedback than CI.
+- [x] **[P1] Pre-commit hook** running ruff, mypy, and import-linter. Faster feedback than CI. Now a
+      plain shell hook (`.githooks/pre-commit`) that runs them in the `dev` container, since Smart App
+      Control blocked the `pre-commit` framework's host-Python launcher.
       The hooks run inside the `dev` container: Windows Smart App Control on this machine blocks the
       compiled modules in mypy and SQLAlchemy on the host, so `uv run mypy` / `pytest` fail outside Docker.
 - [ ] **[P4] GitHub Actions**: lint + typecheck + unit tests on every push; the **eval suite on changes to
