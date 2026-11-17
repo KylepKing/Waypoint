@@ -73,6 +73,9 @@ from backend.solvers.models import SolveResult
 
 Status = Literal["planned", "infeasible", "clarify", "unsupported_city", "failed"]
 Mode = Literal["full", "degraded", "basic"]
+# Why walking times are estimates: OSRM failed (a degradation), or the city has no walking graph
+# (built on demand: by design, labeled but not degraded).
+WalkingEstimate = Literal["routing_unavailable", "no_route_data"]
 # The stages that can fall back, one name per rung of the ladder.
 Fallback = Literal[
     "agent",  # the agent loop failed, ran out of time or ended without a plan
@@ -112,6 +115,7 @@ class TripOutcome:
     home_currency: str | None = None  # the traveler's (ISO 4217), when known
     city_built: bool = False  # this request built its city on demand (decision 8)
     fx_rate_date: date | None = None  # the exchange rates' date, if prices were converted
+    walking_estimate: WalkingEstimate | None = None  # set when walking times are estimates
     question: str | None = None
     result: SolveResult | None = None
     names: dict[str, str] = field(default_factory=dict)
@@ -126,6 +130,13 @@ class TripOutcome:
     fallbacks: list[Fallback] = field(default_factory=list)  # each stage that fell back, once
     # Called with each event as it happens, so a job can stream progress (Phase 7).
     on_event: Callable[[str, str], object] | None = field(default=None, repr=False)
+
+    @property
+    def walking_times(self) -> Literal["real", "estimated"] | None:
+        """What the plan's walking times are; None without a solved plan (basic mode)."""
+        if self.result is None:
+            return None
+        return "real" if self.walking_estimate is None else "estimated"
 
     def event(self, stage: str, detail: str) -> None:
         self.events.append((stage, detail))
@@ -244,6 +255,12 @@ def plan_request(
         outcome.degrade(
             "the routing service is unavailable; walking times are estimated from distance",
             "travel_times",
+        )
+        outcome.walking_estimate = "routing_unavailable"
+    elif state.solver_input.travel_unrouted:
+        outcome.walking_estimate = "no_route_data"
+        outcome.event(
+            "solved", "walking times are estimated from distance: no walking routes for this city"
         )
     if verification is not None:
         planned = {s.place_id for d in state.result.days for s in d.stops}
@@ -511,7 +528,7 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
     assert outcome.result is not None and outcome.constraints is not None
     plan = summarize(outcome.result, outcome.names)
     scheduled = {s.place_id for d in outcome.result.days for s in d.stops}
-    estimated = "travel_times" in outcome.fallbacks
+    estimated = outcome.walking_estimate
     facts = {
         "request": outcome.request,
         "plan": plan,
@@ -521,6 +538,7 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
         "named_places_not_found": missing,
         "relaxed_to_fit": outcome.relaxed,
         "walking_times": "estimated" if estimated else "real",
+        "walking_times_why": estimated,
         "prices_known": False,
         "budget_applied": "currency" not in outcome.fallbacks,
         "prices_converted_at_rates_of": None
@@ -550,12 +568,13 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
         outcome.fall_back("explanation")
     given_up = "".join(f" To make it fit, we {step}." for step in outcome.relaxed)
     if outcome.result.status in ("optimal", "feasible"):
-        walking = (
-            "the walking times between them are rough estimates, as the routing service was"
-            " unavailable"
-            if estimated
-            else "the walking times between them are real"
-        )
+        walking = {
+            None: "the walking times between them are real",
+            "routing_unavailable": "the walking times between them are rough estimates, as the"
+            " routing service was unavailable",
+            "no_route_data": "the walking times between them are rough estimates from distance,"
+            " as we don't have walking routes for this city yet",
+        }[estimated]
         checks = _live_checks(outcome)
         flagged = [*checks["may_be_closed"], *checks["hours_may_have_changed"]]
         warnings = (

@@ -46,7 +46,11 @@ def test_osrm_down_plans_with_estimated_walking_times(
     assert outcome.failure_reason.startswith("the routing service is unavailable")
     assert city["Blue Note Cellar"] in {s.place_id for d in outcome.result.days for s in d.stops}
     facts = json.loads(llm.sent[-1]["messages"][1]["content"])
-    assert facts["walking_times"] == "estimated"
+    assert (facts["walking_times"], facts["walking_times_why"]) == (
+        "estimated",
+        "routing_unavailable",
+    )
+    assert outcome.walking_times == "estimated"
     # nothing estimated was stored as a real walking time
     stored = conn.execute("SELECT count(*) FROM travel_times").fetchone()
     assert stored == (0,)

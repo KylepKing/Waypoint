@@ -182,6 +182,16 @@ class PlaceRepository:
         ).fetchall()
         return {(a, b): s for a, b, s in rows}
 
+    def unrouted(self, place_ids: Sequence[str]) -> set[str]:
+        """The places whose city has no walking graph (built on demand): their walking times
+        are estimated from distance, never routed."""
+        rows = self.conn.execute(
+            "SELECT p.id::text FROM places p JOIN cities c ON c.id = p.city_id"
+            " WHERE p.id = ANY(%s::uuid[]) AND c.routing_graph IS NULL",
+            (list(place_ids),),
+        ).fetchall()
+        return {r[0] for r in rows}
+
     def city_slug(self, name: str) -> str | None:
         """The loaded city a traveler means by `name` ("New Orleans", "new-orleans"), or None."""
         rows = self.conn.execute("SELECT slug, name FROM cities").fetchall()

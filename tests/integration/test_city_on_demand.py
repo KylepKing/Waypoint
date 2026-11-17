@@ -3,6 +3,7 @@ OpenStreetMap, then planned by the normal pipeline. Also: reusing a built city, 
 when the name is ambiguous, and basic mode when the build fails. Real database and solver,
 scripted model, fake Nominatim and Overpass."""
 
+import json
 from collections.abc import Iterator
 from datetime import date
 from typing import Any
@@ -13,12 +14,11 @@ import pytest
 
 from backend.harness.cities import Ambiguous, Failed, Found, NotFound, OnDemandCities
 from backend.harness.orchestrator import BASIC_NOTICE, plan_request
-from backend.pipeline import on_demand
+from backend.pipeline import matrix, on_demand
 from backend.retrieval.repository import PlaceRepository
 from tests.harness.fake_llm import FakeLLM, as_json, text, tools
 from tests.integration.test_orchestrator import PARSED, search
 from tests.integration.test_place_repository import TopicEmbedder
-from tests.integration.test_solver_input import straight_line_times
 from tests.test_wikivoyage_api import FakeWikivoyage
 
 LISBON_HIT = {
@@ -228,11 +228,13 @@ LISBON_TRIP = {**PARSED, "city": "Lisbon", "interests": ["jazz", "history", "foo
 
 
 def trip(conn: psycopg.Connection[Any], llm: FakeLLM, osm: FakeOsm) -> Any:
+    """Planned with the real walking-time builder, as in the worker: a built city has no walking
+    graph, so its times must be estimated without counting as a routing failure."""
     return plan_request(
         "Two days in Lisbon from June 4: fado, history and food",
         llm,
         PlaceRepository(conn, TopicEmbedder()),
-        straight_line_times(conn),
+        lambda ids: matrix.ensure_walking_times(conn, ids),
         today=date(2031, 6, 1),
         cities=cities(conn, osm),
     )
@@ -258,6 +260,14 @@ def test_a_trip_to_an_unknown_city_builds_it_and_plans_it(db: psycopg.Connection
     planned = {outcome.names[s.place_id] for d in outcome.result.days for s in d.stops}
     assert "Clube de Fado" in planned
     assert outcome.names[outcome.result.hotel_id] == "Hotel Alfama"
+
+    # Walking times are estimates, labeled as such, and not a degradation (decision 8).
+    assert (outcome.walking_estimate, outcome.walking_times) == ("no_route_data", "estimated")
+    assert outcome.fallbacks == []
+    facts = json.loads(llm.sent[-1]["messages"][1]["content"])
+    assert (facts["walking_times"], facts["walking_times_why"]) == ("estimated", "no_route_data")
+    stored = db.execute("SELECT count(*) FROM travel_times").fetchone()
+    assert stored == (0,)  # estimates are never stored as real walking times
 
 
 def test_an_ambiguous_city_asks_the_traveler(db: psycopg.Connection[Any]) -> None:
