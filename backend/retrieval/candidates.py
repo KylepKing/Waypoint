@@ -90,6 +90,9 @@ class SolverInput:
     matrix: TravelMatrix
     reasons: dict[str, tuple[str, ...]]  # place id -> why it was retrieved, for the explanation
     travel_estimated: bool = False  # OSRM was unavailable: missing pairs are straight-line guesses
+    # The city has no walking graph (built on demand, decision 8): its pairs are straight-line
+    # guesses by design. Not a failure, but the plan must say its times are estimates.
+    travel_unrouted: bool = False
 
 
 EnsureTravelTimes = Callable[[Sequence[str]], object]
@@ -108,7 +111,9 @@ def build(
     `ensure_travel_times(ids)` makes sure every pair among the ids has a stored travel time (the
     pipeline's OSRM-backed matrix builder in production); it runs once, for stops and hotels
     together, before the matrix is read. If it raises OsrmUnavailable, the pairs it couldn't
-    store are estimated from straight-line distance and the input says so (`travel_estimated`)."""
+    store are estimated from straight-line distance and the input says so (`travel_estimated`).
+    Pairs in a city with no walking graph are estimated the same way, by design
+    (`travel_unrouted`)."""
     stops = [h for h in stops if h.category != "hotel"]
     ids = list(dict.fromkeys([h.id for h in stops] + [h.id for h in hotels]))
     try:
@@ -147,8 +152,18 @@ def build(
             )
         )
     seconds = repo.travel_seconds(ids, mode)
+    unrouted = False
     if estimated:  # stored (real) times still win where there are any
         seconds = {**estimate_walking_seconds([*stops, *hotels]), **seconds}
+    elif any((a, b) not in seconds for a in ids for b in ids if a != b):
+        no_graph = repo.unrouted(ids)
+        guesses = {
+            pair: s
+            for pair, s in estimate_walking_seconds([*stops, *hotels]).items()
+            if pair not in seconds and (pair[0] in no_graph or pair[1] in no_graph)
+        }
+        seconds = {**seconds, **guesses}
+        unrouted = bool(guesses)
     return SolverInput(
         trip=request.trip_spec(),
         candidates=candidates,
@@ -159,6 +174,7 @@ def build(
         matrix=TravelMatrix(seconds),
         reasons={h.id: h.reasons for h in [*stops, *hotels]},
         travel_estimated=estimated,
+        travel_unrouted=unrouted,
     )
 
 

@@ -206,6 +206,7 @@ async def test_post_then_stream_live_then_read_the_plan(
     trip = (await client.get(f"/trips/{trip_id}")).json()
     assert (trip["status"], trip["outcome"], trip["mode"]) == ("done", "planned", "full")
     assert trip["city"]["slug"] == "lakeside" and trip["last_event_seq"] == 4
+    assert trip["walking_times"] == "real"
     assert trip["constraints"]["must_include"] == ["Blue Note Cellar"]
     assert len(trip["days"]) == 2 and all(d["hotel"] for d in trip["days"])
     stops = [s for d in trip["days"] for s in d["stops"]]

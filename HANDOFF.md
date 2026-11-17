@@ -310,10 +310,19 @@ a New Orleans assumption, and dates are evaluated in the place's city timezone. 
   production. Live read 2026-11-17: Lisbon 7 pages / 213 listings, Kyoto 6 / 252, Sintra 1 / 24,
   Torshavn 1 / 27, about 2 s each. **The frontend (Phase 9) must show the Wikivoyage link and
   licence wherever it shows such a description.**
-- **8b.4** Hours for shortlisted places OSM has none for (Phase 8 web provider and extractor),
-  since retrieval only returns places with hours; estimated walking times labeled in the response
-  and the checker. Walking times use the straight-line x 1.3 estimate that already runs for
-  cities without a graph (user decision 2026-11-17, replacing LLM estimates in decision 8).
+- **8b.4 (done in its PR)** Estimated walking times, labeled rather than degraded. A city built
+  on demand has no walking graph, and `ensure_walking_times` used to report that as an OSRM failure,
+  so every such trip came out "degraded: the routing service is unavailable". Now graph-less places
+  are skipped there; `candidates.build` estimates their missing pairs (straight-line x 1.3, user
+  decision 2026-11-17) and sets `SolverInput.travel_unrouted`; the orchestrator records
+  `walking_estimate` ("no_route_data", or "routing_unavailable" when OSRM is down, which still
+  degrades) and the trip keeps mode full. `trips.walking_times` ('real' | 'estimated', migration
+  0013) and `TripView.walking_times` carry it; explain prompt v7 says why times are estimates.
+  Estimates are never stored in `travel_times`, so the eval checker reports those legs as
+  unverified, not checked.
+- **8b.5** Hours for shortlisted places OSM has none for (Phase 8 web provider and extractor),
+  since retrieval only returns places with hours. Store what's found with provenance (decision 11),
+  and remember places looked up without result so trips don't pay for them again.
 
 ### Later: keep what trips learn (decision 11, proposed)
 

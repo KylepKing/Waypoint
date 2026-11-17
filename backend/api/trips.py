@@ -174,6 +174,7 @@ async def get_trip(
         failure_reason=trip.failure_reason,
         home_currency=trip.home_currency,
         fx_rate_date=trip.fx_rate_date,
+        walking_times=trip.walking_times,
         fallbacks=trip.fallbacks,
         question=trip.question,
         explanation=trip.explanation,

@@ -95,7 +95,7 @@ def test_a_city_with_no_router_is_never_sent_to_another_regions_router(
     with pytest.raises(OsrmUnavailable) as raised:
         matrix.ensure_walking_times(conn, served + islands + unbuilt)
     assert "no walking router for islands-latest (harbourtown)" in str(raised.value)
-    assert "no walking router for no graph (newtown)" in str(raised.value)
+    assert "newtown" not in str(raised.value)  # no graph by design: estimated, not a failure
     assert routers == [("http://osrm-river", 2)]  # the served city was still routed
     stored = conn.execute(
         "SELECT count(*) FROM travel_times WHERE origin_id = ANY(%s)", (served + islands + unbuilt,)

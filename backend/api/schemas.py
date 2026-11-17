@@ -119,6 +119,9 @@ class TripView(BaseModel):
     failure_reason: str | None
     home_currency: str | None  # the traveler's own (ISO 4217), when known
     fx_rate_date: date | None  # the exchange rates' date, if the plan converted prices
+    # Real (routed), or estimated from distance: say so wherever times are shown. None without a
+    # solved plan (basic mode, clarify).
+    walking_times: Literal["real", "estimated"] | None = None
     # Present whenever an amount below shows a home-currency equivalent.
     rates: RatesNote | None = None
     fallbacks: list[str]  # each stage that fell back: agent, routing, travel_times, basic, ...

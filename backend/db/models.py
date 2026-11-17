@@ -286,6 +286,10 @@ class Trip(Base):
         CheckConstraint(
             one_of("outcome", "planned", "infeasible", "clarify", "unsupported_city"), "outcome"
         ),
+        CheckConstraint(
+            "walking_times IS NULL OR " + one_of("walking_times", "real", "estimated"),
+            "walking_times",
+        ),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
@@ -315,6 +319,9 @@ class Trip(Base):
     home_currency: Mapped[str | None] = mapped_column(Text)
     # Not in the spec: the date of the exchange rates the plan converted with, if it converted.
     fx_rate_date: Mapped[date | None] = mapped_column(Date)
+    # Not in the spec (decision 8): whether the plan's walking times are real or estimates (OSRM
+    # down, or a city built on demand with no walking graph). NULL without a solved plan.
+    walking_times: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

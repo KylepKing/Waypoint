@@ -88,10 +88,12 @@ def ensure_walking_times(
     cities' routing_graph). Returns the number of pairs added.
 
     Each graph's places go to the router for that graph only; pairs across graphs (different
-    regions, as a multi-city trip would have) are not walks and are left out. Ids may be UUIDs or
-    their strings; ids with no matching place are ignored. After storing what it could, raises
-    OsrmUnavailable if a graph has no router, its router failed, or its breaker (`breakers`,
-    keyed by graph) is open."""
+    regions, as a multi-city trip would have) are not walks and are left out. Places in a city
+    with no graph at all (built on demand, decision 8) are skipped: their walking times are
+    estimated by the caller, by design, and never stored. Ids may be UUIDs or their strings; ids
+    with no matching place are ignored. After storing what it could, raises OsrmUnavailable if a
+    graph has no router, its router failed, or its breaker (`breakers`, keyed by graph) is
+    open."""
     ids = list(dict.fromkeys(uuid.UUID(str(pid)) for pid in place_ids))
     if len(ids) < 2:
         return 0
@@ -107,14 +109,15 @@ def ensure_walking_times(
         for pid, lon, lat, graph, slug in sorted(rows, key=lambda r: order[r[0]]):
             groups.setdefault(graph, []).append((pid, (lon, lat), slug))
         for graph, members in groups.items():
-            if len(members) < 2 or _all_stored(cur, [pid for pid, _, _ in members]):
+            if graph is None or len(members) < 2:
+                continue
+            if _all_stored(cur, [pid for pid, _, _ in members]):
                 continue
             url = router_url(graph)
             if url is None:
                 cities = ", ".join(sorted({slug for _, _, slug in members}))
-                problems.append(f"no walking router for {graph or 'no graph'} ({cities})")
+                problems.append(f"no walking router for {graph} ({cities})")
                 continue
-            assert graph is not None  # router_url found a router for it
             breaker = None if breakers is None else breakers[graph]
             try:
                 durations = _fetch(url, breaker, [point for _, point, _ in members])
