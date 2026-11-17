@@ -26,6 +26,7 @@ import psycopg
 
 from backend.config import get_settings
 from backend.db.session import sync_database_url
+from backend.harness.cities import OnDemandCities
 from backend.harness.orchestrator import plan_request
 from backend.harness.verify import VerifyStage
 from backend.jobs import store
@@ -57,6 +58,13 @@ class Planner:
     verification: Callable[[ChatClient], VerifyStage] | None = None
     # Today's exchange rates (fetched at most once a day, kept in the database). None: no rates.
     rates: Callable[[psycopg.Connection[Any]], RateTable | None] | None = None
+    # Builds a city that isn't loaded, on the work connection (decision 8). None: no building.
+    cities: Callable[[psycopg.Connection[Any]], OnDemandCities] | None = None
+    build_seconds: float = 0  # added to the job's timeout when cities can be built
+
+    @property
+    def job_seconds(self) -> float:
+        return self.timeout_seconds + (self.build_seconds if self.cities else 0)
 
 
 @app.task(name=PLAN_TRIP, queue=TRIPS_QUEUE)
@@ -66,12 +74,10 @@ async def plan_trip(trip_id: str) -> None:
 
 async def run_trip(trip_id: str, planner: Planner) -> None:
     try:
-        await asyncio.wait_for(
-            asyncio.to_thread(plan_once, trip_id, planner), planner.timeout_seconds
-        )
+        await asyncio.wait_for(asyncio.to_thread(plan_once, trip_id, planner), planner.job_seconds)
         return
     except TimeoutError:
-        reason = f"planning took longer than {planner.timeout_seconds:g}s"
+        reason = f"planning took longer than {planner.job_seconds:g}s"
     except Exception as exc:
         logger.exception("trip %s failed", trip_id)
         reason = f"{type(exc).__name__}: {exc}"
@@ -113,6 +119,7 @@ def plan_once(trip_id: str, planner: Planner) -> None:
                 time_budget_seconds=planner.timeout_seconds * 0.9,
                 home_currency=store.home_currency(db, trip_id),
                 rates=rates,
+                cities=None if planner.cities is None else planner.cities(work),
                 verification=None if planner.verification is None else planner.verification(llm),
             )
         if outcome.status == "failed":
@@ -158,6 +165,9 @@ def _planner() -> Planner:
     and the gateway's and OSRM's circuit breakers see every job's failures."""
     from collections import defaultdict
 
+    import httpx
+    from timezonefinder import TimezoneFinder
+
     from backend.breaker import CircuitBreaker
     from backend.pipeline.matrix import ensure_walking_times
     from backend.rates import current_rates, fetch_open_er_api
@@ -172,6 +182,21 @@ def _planner() -> Planner:
     verify_breakers: dict[str, CircuitBreaker] = {}
     evidence = EvidenceCache()
     fx_breaker = CircuitBreaker.from_settings()
+    embedder = local_embedder()
+    # On-demand cities: one HTTP client and timezone index per process, shared by every build.
+    osm = httpx.Client(timeout=settings.on_demand_overpass_timeout_seconds + 30)
+    zones = TimezoneFinder()
+    assert embedder.encode_documents is not None
+
+    def cities(conn: psycopg.Connection[Any]) -> OnDemandCities:
+        return OnDemandCities(
+            conn,
+            osm,
+            embedder.encode_documents,  # type: ignore[arg-type]
+            settings.embedding_model,
+            lambda lat, lon: zones.timezone_at(lat=lat, lng=lon),
+            today=datetime.now(UTC).date(),
+        )
 
     def osrm(conn: psycopg.Connection[Any]) -> Callable[[Sequence[str]], None]:
         def ensure(ids: Sequence[str]) -> None:
@@ -186,7 +211,7 @@ def _planner() -> Planner:
         status_connection=lambda: psycopg.connect(sync_database_url(), autocommit=True),
         work_connection=lambda: psycopg.connect(sync_database_url()),
         llm=Gateway(),
-        embedder=local_embedder(),
+        embedder=embedder,
         ensure_travel_times=osrm,
         trip_budget_usd=settings.llm_trip_budget_usd,
         monthly_budget_usd=settings.llm_monthly_budget_usd,
@@ -195,4 +220,6 @@ def _planner() -> Planner:
             llm, breakers=verify_breakers, cache=evidence
         ),
         rates=lambda conn: current_rates(conn, fetch_open_er_api, fx_breaker),
+        cities=cities,
+        build_seconds=settings.on_demand_build_seconds,
     )

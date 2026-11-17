@@ -18,7 +18,9 @@ Both services are free and keyless, with usage policies this respects: Nominatim
 request a second from an application that identifies itself (USER_AGENT) and asks that results be
 cached (the city is saved, and never geocoded again by its OSM id); Overpass is shared, so a build
 makes two queries and waits for them. Public Overpass servers are often busy (429, 502, 504, or a
-"query timed out" remark with partial results), so each query tries OVERPASS_URLS in order.
+"query timed out" remark with partial results), so each query tries OVERPASS_URLS in order, and
+if all are busy, waits OVERPASS_RETRY_SECONDS and tries them once more, within the build's
+deadline.
 """
 
 import argparse
@@ -59,6 +61,8 @@ USER_AGENT = "Waypoint/0.1 (travel planner; on-demand city build)"
 # What Nominatim calls a settlement worth planning a trip in.
 SETTLEMENT = {"city", "town", "village", "municipality", "suburb", "borough", "hamlet"}
 RELATION_AREA_OFFSET = 3_600_000_000  # Overpass area id = relation id + this
+MIN_QUERY_SECONDS = 30  # don't start a query with less time than this left before the deadline
+_sleep = clock.sleep  # tests replace it
 
 
 class BuildFailed(RuntimeError):
@@ -76,6 +80,7 @@ class Located:
     lon: float
     bbox: tuple[float, float, float, float]  # west, south, east, north
     osm_ref: str  # "relation/5400890": stable, so the city is found again in any language
+    importance: float = 0.0  # Nominatim's 0..1 prominence, to tell a real alternative from noise
 
     @property
     def slug(self) -> str:
@@ -123,16 +128,17 @@ def geocode(name: str, client: httpx.Client, limit: int = 5) -> list[Located]:
                 lon=float(r["lon"]),
                 bbox=(west, south, east, north),
                 osm_ref=f"{r['osm_type']}/{r['osm_id']}",
+                importance=float(r.get("importance") or 0.0),
             )
         )
     return found
 
 
-def fetch_extract(located: Located, client: httpx.Client) -> Extract:
+def fetch_extract(located: Located, client: httpx.Client, deadline: float | None = None) -> Extract:
     """The city's places and aspect features from Overpass. Lines are optional: if that (larger)
     query fails, the city is still built, and aspects score from points alone."""
     extract = Extract()
-    for element in _overpass(_places_query(located), client):
+    for element in _overpass(_places_query(located), client, deadline):
         tags = element.get("tags") or {}
         point = _point(element)
         if point is None:
@@ -142,8 +148,11 @@ def fetch_extract(located: Located, client: httpx.Client) -> Extract:
         if category:
             extract.places.append(Place(osm_id, tags["name"], category, point, tags))
         extract.features.extend((osm_id, kind, point.wkb) for kind in point_feature_kinds(tags))
+    if not _room(deadline, get_settings().on_demand_overpass_timeout_seconds):
+        logger.warning("no time left for street features in %s", located.name)
+        return extract
     try:
-        for element in _overpass(_lines_query(located), client):
+        for element in _overpass(_lines_query(located), client, deadline):
             kind = line_feature_kind(element.get("tags") or {})
             coords = [(p["lon"], p["lat"]) for p in element.get("geometry") or []]
             if kind and len(coords) >= 2:
@@ -164,6 +173,7 @@ def build_city(
     encode: Encode,
     model_name: str,
     timezone_at: TimezoneAt,
+    deadline: float | None = None,
 ) -> dict[str, int]:
     """Fetch, load and prepare the city. Writes without committing: the caller commits once it
     succeeds, so a failed build leaves nothing behind. Returns counts for the report."""
@@ -180,7 +190,7 @@ def build_city(
         boundary_admin_level="",
         holiday_subdivision=None,
     )
-    extract = fetch_extract(located, client)
+    extract = fetch_extract(located, client, deadline)
     if not extract.places:
         raise BuildFailed(f"OpenStreetMap has no places to plan with in {located.display_name}")
     hours = build_hours(extract.places, city, snapshot)
@@ -275,27 +285,52 @@ def _lines_query(located: Located) -> str:
     )
 
 
-def _overpass(query: str, client: httpx.Client) -> list[dict[str, Any]]:
+def _overpass(
+    query: str, client: httpx.Client, deadline: float | None = None
+) -> list[dict[str, Any]]:
     """The query's elements, from the first Overpass server that answers it in full. A server
-    that is busy or times out is skipped; a query it rejects (400) is our bug, so it stops."""
-    problems = []
-    for url in get_settings().overpass_urls:
-        try:
-            response = client.post(url, data={"data": query}, headers={"User-Agent": USER_AGENT})
-            if response.status_code == 400:
-                raise BuildFailed(f"Overpass rejected the query: {response.text[:200]}")
-            response.raise_for_status()
-            body = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            problems.append(f"{httpx.URL(url).host}: {type(exc).__name__}")
-            continue
-        remark = str(body.get("remark") or "")
-        if "error" in remark.lower():  # e.g. "runtime error: Query timed out": results are partial
-            problems.append(f"{httpx.URL(url).host}: {remark[:80]}")
-            continue
-        elements: list[dict[str, Any]] = body.get("elements") or []
-        return elements
+    that is busy or times out is skipped; a query it rejects (400) is our bug, so it stops. When
+    every server is busy, one more round after a pause, if the deadline leaves room."""
+    settings = get_settings()
+    problems: list[str] = []
+    for attempt in range(2):
+        if attempt:
+            if not _room(deadline, settings.overpass_retry_seconds + MIN_QUERY_SECONDS):
+                break
+            _sleep(settings.overpass_retry_seconds)
+        for url in settings.overpass_urls:
+            if not _room(deadline, MIN_QUERY_SECONDS):
+                problems.append("out of time")
+                break
+            elements = _ask(url, query, client, problems)
+            if elements is not None:
+                return elements
     raise BuildFailed("every Overpass server failed: " + "; ".join(problems))
+
+
+def _ask(
+    url: str, query: str, client: httpx.Client, problems: list[str]
+) -> list[dict[str, Any]] | None:
+    """One server's full answer, or None (with the problem noted) if it couldn't give one."""
+    try:
+        response = client.post(url, data={"data": query}, headers={"User-Agent": USER_AGENT})
+        if response.status_code == 400:
+            raise BuildFailed(f"Overpass rejected the query: {response.text[:200]}")
+        response.raise_for_status()
+        body = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        problems.append(f"{httpx.URL(url).host}: {type(exc).__name__}")
+        return None
+    remark = str(body.get("remark") or "")
+    if "error" in remark.lower():  # e.g. "runtime error: Query timed out": results are partial
+        problems.append(f"{httpx.URL(url).host}: {remark[:80]}")
+        return None
+    elements: list[dict[str, Any]] = body.get("elements") or []
+    return elements
+
+
+def _room(deadline: float | None, seconds: float) -> bool:
+    return deadline is None or deadline - clock.monotonic() >= seconds
 
 
 def _point(element: dict[str, Any]) -> shapely.Point | None:

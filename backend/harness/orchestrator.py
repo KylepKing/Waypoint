@@ -9,7 +9,10 @@ up verified, flagged ("may be closed", "hours may have changed") or unverified.
 Each stage records an event; the harness, not the stages, decides what happens when one fails:
 
 - parse can't settle the request: status "clarify", with the question to ask
-- the city isn't loaded: status "unsupported_city" (DECISIONS.md decision 8 will build it instead)
+- the city isn't loaded: it is built on demand from live OpenStreetMap (decision 8,
+  backend/harness/cities.py), with "building" events; an ambiguous or unknown name asks the
+  traveler (status "clarify"); if the build fails, basic mode. Without a builder (tests, eval),
+  status "unsupported_city"
 - the agent loop fails or stops without a plan: a deterministic retrieval (one search per interest,
   food and lodging) is solved instead, and the trip is marked degraded
 - too few places to visit: one broad search (backend/harness/relax.py), then degraded
@@ -55,6 +58,7 @@ import psycopg
 
 from backend.config import get_settings
 from backend.harness import prompts, relax
+from backend.harness.cities import Ambiguous, Failed, Found, NotFound, OnDemandCities
 from backend.harness.constraints import ClarificationNeeded, TripConstraints, parse_request
 from backend.harness.loop import LoopResult, run_loop
 from backend.harness.tools import TripState, solve_itinerary, summarize
@@ -106,6 +110,7 @@ class TripOutcome:
     constraints: TripConstraints | None = None
     city: str | None = None  # the loaded city's slug, once resolved
     home_currency: str | None = None  # the traveler's (ISO 4217), when known
+    city_built: bool = False  # this request built its city on demand (decision 8)
     fx_rate_date: date | None = None  # the exchange rates' date, if prices were converted
     question: str | None = None
     result: SolveResult | None = None
@@ -154,6 +159,7 @@ def plan_request(
     verification: VerifyStage | None = None,
     home_currency: str | None = None,
     rates: RateTable | None = None,
+    cities: OnDemandCities | None = None,
 ) -> TripOutcome:
     """`verification` None leaves the layer out entirely (stops are not verified, nothing is
     degraded for it): for tests and evaluation arms. The worker always passes one."""
@@ -184,9 +190,13 @@ def plan_request(
 
     # 2 and 3. resolve, retrieve and solve; a database failure here leaves nothing to plan with
     try:
-        state = _resolve(outcome, repo, ensure_travel_times, chain_options, rates)
+        state = _resolve(outcome, repo, ensure_travel_times, chain_options, rates, cities)
         if state is None:
             return outcome
+        if outcome.city_built:  # the build's minutes don't come out of the planning stages' time
+            budget = _Budget(
+                None if time_budget_seconds is None else now() + time_budget_seconds, now
+            )
         if verification is not None:
             stage = verification
             reserve = get_settings().stage_reserve_seconds
@@ -197,6 +207,8 @@ def plan_request(
         if missing:
             outcome.event("retrieved", f"couldn't find named places: {', '.join(missing)}")
         _retrieve_and_solve(llm, outcome, state, request, budget)
+    except _CityUnavailable as exc:
+        return _basic(llm, outcome, str(exc), today)
     except psycopg.Error as exc:
         return _basic(llm, outcome, f"database failed: {exc}", today)
     # A plan usually exists by now, so a database failure from here on only degrades it.
@@ -273,14 +285,36 @@ def _resolve(
     ensure_travel_times: Callable[[Sequence[str]], object],
     chain_options: chain.ChainOptions,
     rates: RateTable | None = None,
+    cities: OnDemandCities | None = None,
 ) -> TripState | None:
-    """The trip's state in its loaded city, or None (status unsupported_city) without one."""
+    """The trip's state in its city, built on demand if need be. None when the traveler must be
+    asked (status clarify) or there's no builder (unsupported_city); _CityUnavailable when a
+    build failed."""
     assert outcome.constraints is not None
-    city = repo.city_slug(outcome.constraints.city)
-    if city is None:
+    name = outcome.constraints.city
+    city = repo.city_slug(name)
+    if city is None and cities is None:
         outcome.status = "unsupported_city"
-        outcome.event("parsed", f"no data for {outcome.constraints.city!r}")
+        outcome.event("parsed", f"no data for {name!r}")
         return None
+    if city is None:
+        assert cities is not None
+        outcome.event("building", f"looking up {name!r}")
+        resolved = cities.resolve(name, deadline_seconds=get_settings().on_demand_build_seconds)
+        if isinstance(resolved, Ambiguous | NotFound):
+            outcome.status, outcome.question = "clarify", resolved.question
+            outcome.event("parsed", f"needs clarification: {resolved.question}")
+            return None
+        if isinstance(resolved, Failed):
+            outcome.event("building", resolved.reason)
+            raise _CityUnavailable(resolved.reason)
+        assert isinstance(resolved, Found)
+        city, outcome.city_built = resolved.slug, resolved.built
+        if resolved.built:
+            found = ", ".join(f"{v} {k}" for k, v in resolved.counts.items() if k in COUNTED)
+            outcome.event("building", f"built {city} from OpenStreetMap: {found}")
+        else:
+            outcome.event("building", f"{name!r} is {city}")
     outcome.city = city
     currency = repo.city_currency(city)
     # A budget stated without a currency is in the traveler's own, else the destination's.
@@ -378,6 +412,13 @@ def _basic(llm: ChatClient, outcome: TripOutcome, reason: str, today: date) -> T
     outcome.explanation = f"{BASIC_NOTICE}\n\n{result.content.strip()}"
     outcome.event("rendered", f"basic itinerary, {len(outcome.explanation)} characters")
     return outcome
+
+
+class _CityUnavailable(Exception):
+    """The trip's city couldn't be built on demand."""
+
+
+COUNTED = ("places", "with_hours")  # build counts worth an event
 
 
 def _resolve_named_places(state: TripState, c: TripConstraints) -> list[str]:

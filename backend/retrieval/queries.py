@@ -104,8 +104,11 @@ class CachedEmbedder:
         prefix: str,
         encode: Callable[[str], Sequence[float]],
         max_entries: int = 2048,
+        encode_documents: Callable[[list[str]], Sequence[Sequence[float]]] | None = None,
     ) -> None:
         self.model = model
+        # The same model for documents (no prefix), batched: for building a city on demand.
+        self.encode_documents = encode_documents
         self._prefix = prefix
         self._encode = encode
         self._cache: OrderedDict[str, list[float]] = OrderedDict()
@@ -136,4 +139,15 @@ def local_embedder() -> CachedEmbedder:
     def encode(text: str) -> Sequence[float]:
         return model.encode(text, normalize_embeddings=True, show_progress_bar=False).tolist()  # type: ignore[no-any-return]
 
-    return CachedEmbedder(settings.embedding_model, settings.embedding_query_prefix, encode)
+    def documents(texts: list[str]) -> Sequence[Sequence[float]]:
+        vectors = model.encode(
+            texts, batch_size=64, normalize_embeddings=True, show_progress_bar=False
+        )
+        return [list(map(float, v)) for v in vectors]
+
+    return CachedEmbedder(
+        settings.embedding_model,
+        settings.embedding_query_prefix,
+        encode,
+        encode_documents=documents,
+    )

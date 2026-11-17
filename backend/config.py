@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     edge_country_header: str | None = None
     # --- on-demand cities (decision 8) ---
     on_demand_overpass_timeout_seconds: int = Field(default=180, gt=0)
+    # Longest a trip waits for a build. A live Lisbon fetch (5,553 places) took 400 s on public
+    # Overpass, before loading and embedding.
+    on_demand_build_seconds: float = Field(default=900, gt=0)
+    overpass_retry_seconds: float = Field(default=20, ge=0)  # pause before retrying busy servers
     # Public Overpass servers, tried in order when one is busy
     # (https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances).
     overpass_urls: list[str] = [

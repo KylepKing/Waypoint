@@ -21,6 +21,7 @@ questions the same day.
 | 8 | Uncovered cities | Built on demand from online sources, then planned by the same pipeline; walking times are straight-line estimates, labeled as such; paid lookups capped |
 | 9 | Currency | Prices in the destination's currency, plus the equivalent in the user's home currency, detected from their region |
 | 10 | Multi-city trips | **Proposed, questions answered:** a trip is an ordered list of legs (city, dates, hotel each), up to 5 legs and 21 nights, with estimated ground and air transfers (durations and prices) |
+| 11 | Learning catalogue | **Proposed:** research a trip pays for (verified hours, closures, looked-up hours, descriptions) is saved with provenance and an expiry, so travelers build the catalogue and later trips are faster and cheaper |
 
 ---
 
@@ -413,6 +414,58 @@ After decision 9 (currency) and Phase 8b (on-demand cities), since a multi-count
 
 With these answered, decision 10 is ready to settle when its work is scheduled (after decision 9
 and Phase 8b).
+
+---
+
+## 11. Research builds the catalogue — keep what trips learn (PROPOSED)
+
+Raised by the user 2026-11-17: when a trip pays for research about a place, the result should
+improve the catalogue for every later trip, not be used once and thrown away. As travelers use
+Waypoint, they build out its database of places: later trips to the same city get faster, more
+complete and cheaper.
+
+### What is kept today, and what is wasted
+
+| Research | Kept today | Wasted today |
+|---|---|---|
+| On-demand city build (8b): places, OSM hours, features, aspects, embeddings | Saved whole; the next trip reuses it | Nothing |
+| Live checks (Phase 8): findings from venue sites, search results, Places | Every finding logged in `verifications` | Applied only as exceptions on that trip's dates; confirmed regular hours never become the place's hours |
+| Evidence cache | In memory, 4 hours | Lost on restart; each worker process asks again |
+| Hours looked up for places OSM has none for (8b.4) | Not built yet | Would be paid for again on every trip |
+| Wikivoyage text for on-demand cities (8b.3) | Not built yet | Should be stored like curated descriptions |
+
+### The proposal
+
+1. **Learned hours become catalogue hours.** When findings meet the reconciler's corroboration
+   bar (the venue's own site with high confidence, or two independent sources agreeing) and give a
+   full weekly schedule, write it to the place's regular hours with its provenance: source
+   (`verification`), the findings behind it, and the date it was confirmed. OSM rows are never
+   overwritten: a learned schedule sits beside them under its own source, and the most trusted
+   current one is used, as exceptions already are (manual > verification > osm).
+2. **Closures become catalogue facts.** A corroborated permanent closure marks the place closed for
+   every later trip (until a re-check says otherwise), instead of being rediscovered per trip.
+3. **Store facts, not pages.** Keep the extracted, validated finding (status, hours, a quote of at
+   most 200 characters, source URL), never page text: smaller, no copyright problem, and nothing an
+   injected page can smuggle into a prompt later.
+4. **Freshness.** Every learned fact carries a confirmed-on date and expires after a set time
+   (config, e.g. 90 days for hours, longer for closures). A trip after that re-checks, refreshing
+   the fact; a place that keeps checking out is cheap to confirm.
+5. **Provider terms decide what may be kept.** Facts from the open web and OSM can be kept. Google
+   Places content may only be cached for a limited time (`VERIFY_RETENTION_DAYS`, the purge job in
+   SETUP-CHECKLIST), so it never becomes a permanent catalogue fact on its own; it can corroborate
+   a web source. **[VERIFY]** Tavily's terms on storing results when this is built.
+6. **Promotion.** A city asked for often, or with enough learned facts, is a candidate for the full
+   offline pipeline (curated: OSRM graph, Wikivoyage dump), as decision 8 already suggests. Track
+   requests per on-demand city to pick them.
+7. **Measure it.** Report how often a trip was served from the catalogue without new lookups, and
+   the lookup spend saved, so the benefit is visible as usage grows.
+
+### Rules for code written before this lands
+
+- Keep provenance on everything gathered (source, URL, date, confidence): it is what lets a fact be
+  promoted later.
+- Don't discard validated findings: `verifications` is the raw material for this decision.
+- New research steps (8b.3, 8b.4) save their results under their own source, never only in memory.
 
 ---
 

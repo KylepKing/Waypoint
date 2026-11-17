@@ -28,8 +28,8 @@ breaker is ready for verification).
 **First real evaluation:** the `waypoint` arm passed one case (`easy-weekend-solo`) with zero
 violations, $0.1005. The plan was over-packed (§7, pacing).
 
-**Tests:** 553 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
-on every PR and push to `main`. Migrations run to `0010`.
+**Tests:** 561 pass (`pytest`), plus ruff, strict mypy, import-linter, `alembic check`. CI runs them
+on every PR and push to `main`. Migrations run to `0011`.
 
 **Spend on the OpenRouter key: $0.505 of the $25 limit** (as of 2026-11-02).
 
@@ -287,15 +287,28 @@ a New Orleans assumption, and dates are evaluated in the place's city timezone. 
   `python -m backend.pipeline.on_demand "Lisbon, Portugal"` (no model calls). The loader's staging
   tables are now dropped after use, and `build_hours` copes with countries the holidays package
   lacks. Live check 2026-11-17: Nominatim worked; all three Overpass servers were at capacity.
-- **8b.2** The harness builds an unknown city inside the trip job: geocode the traveler's words,
-  reuse a city with the same `osm_ref`, ask which one when the name is ambiguous, progress events,
-  a time budget for the build, a delayed retry when Overpass is busy. Backfill `osm_ref` for
-  curated cities.
+- **8b.2 (done in its PR)** `backend/harness/cities.py` `OnDemandCities.resolve`: geocode the
+  traveler's words; ask (status clarify) when a second result is of similar standing and 50+ km
+  away, or when nothing matches; reuse a loaded city with the same `osm_ref` or whose bbox holds the
+  place (so curated cities need no `osm_ref` backfill); else build and commit. A failed build means
+  basic mode. "building" events (migration 0011). The job's timeout grows by
+  `ON_DEMAND_BUILD_SECONDS` (900; network gets 70%), and the planning budget restarts after a
+  build. Overpass: one more round after `OVERPASS_RETRY_SECONDS` when all servers are busy; the
+  street-lines query is skipped if a full timeout won't fit. Live fetch 2026-11-17: Lisbon, 5,553
+  places (1,585 with hours) and ~41k features in 400 s from public Overpass.
 - **8b.3** Wikivoyage descriptions for on-demand cities via the MediaWiki API (CC BY-SA, keep URLs).
 - **8b.4** Hours for shortlisted places OSM has none for (Phase 8 web provider and extractor),
   since retrieval only returns places with hours; estimated walking times labeled in the response
   and the checker. Walking times use the straight-line x 1.3 estimate that already runs for
   cities without a graph (user decision 2026-11-17, replacing LLM estimates in decision 8).
+
+### Later: keep what trips learn (decision 11, proposed)
+
+The user wants research a trip pays for to build the catalogue, so Waypoint gets faster and cheaper
+as it's used: corroborated hours and closures from live checks become the place's own facts (with
+provenance and an expiry), looked-up hours (8b.4) and Wikivoyage text (8b.3) are saved, the
+evidence cache survives restarts, and often-asked on-demand cities are promoted to curated. Until
+then, keep provenance on everything gathered and never keep research only in memory.
 
 ---
 
