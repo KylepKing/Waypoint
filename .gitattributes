@@ -1,2 +1,4 @@
 # Dockerfiles are read by Linux; keep LF even with core.autocrlf on Windows.
 docker/** text eol=lf
+# Git runs hooks with sh, which chokes on CRLF.
+.githooks/** text eol=lf
