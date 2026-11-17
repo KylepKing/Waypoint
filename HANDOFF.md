@@ -302,6 +302,14 @@ a New Orleans assumption, and dates are evaluated in the place's city timezone. 
   and the checker. Walking times use the straight-line x 1.3 estimate that already runs for
   cities without a graph (user decision 2026-11-17, replacing LLM estimates in decision 8).
 
+### Later: keep what trips learn (decision 11, proposed)
+
+The user wants research a trip pays for to build the catalogue, so Waypoint gets faster and cheaper
+as it's used: corroborated hours and closures from live checks become the place's own facts (with
+provenance and an expiry), looked-up hours (8b.4) and Wikivoyage text (8b.3) are saved, the
+evidence cache survives restarts, and often-asked on-demand cities are promoted to curated. Until
+then, keep provenance on everything gathered and never keep research only in memory.
+
 ---
 
 ## 9. Repo hygiene
