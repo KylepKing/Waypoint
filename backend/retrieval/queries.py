@@ -61,7 +61,7 @@ class PlaceHit:
     description: str | None
     visit_min_minutes: int
     visit_max_minutes: int
-    price_cents: int | None
+    price_minor: int | None
     aspects: dict[str, float] = field(default_factory=dict)
     reasons: tuple[str, ...] = ()  # why it was retrieved, for the explanation and the UI
 

@@ -96,8 +96,8 @@ def test_basic_mode_has_no_plan_to_score(
 def test_an_infeasible_plan_is_a_refusal_with_its_reason(
     conn: psycopg.Connection[Any], city: dict[str, str]
 ) -> None:
-    conn.execute("UPDATE places SET price_cents = 30000 WHERE category = 'hotel'")
-    parsed = {**PARSED, "budget_usd": 50, "must_include": []}
+    conn.execute("UPDATE places SET price_minor = 30000 WHERE category = 'hotel'")
+    parsed = {**PARSED, "budget_amount": 50, "budget_currency": None, "must_include": []}
     waypoint, _ = arm(conn, [as_json(parsed), text("No."), text("It doesn't fit.")])
     output = waypoint.run(CASE)
     assert (output.mode, output.plan) == ("infeasible", None)

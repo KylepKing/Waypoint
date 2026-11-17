@@ -102,6 +102,7 @@ def plan_once(trip_id: str, planner: Planner) -> None:
                 on_event=lambda stage, detail: store.record_event(db, trip_id, stage, detail),
                 # A little under the job's own timeout, so the harness degrades before it fires.
                 time_budget_seconds=planner.timeout_seconds * 0.9,
+                home_currency=store.home_currency(db, trip_id),
                 verification=None if planner.verification is None else planner.verification(llm),
             )
         if outcome.status == "failed":

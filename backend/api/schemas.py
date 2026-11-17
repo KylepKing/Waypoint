@@ -28,7 +28,8 @@ class TripConstraintsView(BaseModel):
     start_date: date
     nights: int
     travelers: int
-    budget_cents: int | None
+    budget_minor: int | None  # in the currency's smallest unit (cents, yen, fils)
+    budget_currency: str | None  # ISO 4217
     day_start: time
     day_end: time
     interests: list[str]
@@ -67,6 +68,7 @@ class TripDayView(BaseModel):
 class CityRef(BaseModel):
     slug: str
     name: str
+    currency: str  # ISO 4217: what its places' prices are in
     snapshot_date: date
 
 
@@ -83,6 +85,7 @@ class TripView(BaseModel):
     outcome: Literal["planned", "infeasible", "clarify", "unsupported_city"] | None
     mode: Literal["full", "degraded", "basic"]
     failure_reason: str | None
+    home_currency: str | None  # the traveler's own (ISO 4217), when known
     fallbacks: list[str]  # each stage that fell back: agent, routing, travel_times, basic, ...
     question: str | None
     explanation: str | None  # in basic mode, the notice and the whole (unverified) itinerary

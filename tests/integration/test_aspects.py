@@ -22,8 +22,8 @@ def offset(lonlat: tuple[float, float], east_m: float) -> str:
 
 def make_city(cur: psycopg.Cursor[Any]) -> object:
     row = cur.execute(
-        "INSERT INTO cities (slug, name, country, timezone, snapshot_date)"
-        " VALUES ('test', 'Test', 'US', 'America/Chicago', '2026-10-13') RETURNING id"
+        "INSERT INTO cities (slug, name, country, timezone, currency, snapshot_date)"
+        " VALUES ('test', 'Test', 'US', 'America/Chicago', 'USD', '2026-10-13') RETURNING id"
     ).fetchone()
     assert row is not None
     return row[0]
@@ -35,12 +35,12 @@ def add_place(
     osm_id: str,
     where: str,
     category: str = "attraction",
-    price_cents: int | None = None,
+    price_minor: int | None = None,
 ) -> object:
     row = cur.execute(
-        "INSERT INTO places (city_id, osm_id, name, category, location, price_cents)"
+        "INSERT INTO places (city_id, osm_id, name, category, location, price_minor)"
         " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-        (city_id, osm_id, osm_id, category, where, price_cents),
+        (city_id, osm_id, osm_id, category, where, price_minor),
     ).fetchone()
     assert row is not None
     return row[0]
@@ -113,11 +113,11 @@ def test_value_ranks_price_within_category_and_needs_peers(conn: psycopg.Connect
         city = make_city(cur)
         restaurants = [
             add_place(
-                cur, city, f"node/{i}", point(*BUSY), "restaurant", price_cents=1000 * (i + 1)
+                cur, city, f"node/{i}", point(*BUSY), "restaurant", price_minor=1000 * (i + 1)
             )
             for i in range(5)
         ]
-        lone_hotel = add_place(cur, city, "node/9", point(*QUIET), "hotel", price_cents=20000)
+        lone_hotel = add_place(cur, city, "node/9", point(*QUIET), "hotel", price_minor=20000)
 
         aspects.compute(conn, city)
 

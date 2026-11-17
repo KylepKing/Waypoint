@@ -81,12 +81,12 @@ def add_place(
 def repo(conn: psycopg.Connection[Any]) -> Iterator[PlaceRepository]:
     with conn.cursor() as cur:
         city = cur.execute(
-            "INSERT INTO cities (slug, name, country, timezone, snapshot_date)"
-            " VALUES ('riverton', 'Riverton', 'XX', 'UTC', '2031-01-01') RETURNING id"
+            "INSERT INTO cities (slug, name, country, timezone, currency, snapshot_date)"
+            " VALUES ('riverton', 'Riverton', 'XX', 'UTC', 'USD', '2031-01-01') RETURNING id"
         ).fetchone()[0]  # type: ignore[index]
         other = cur.execute(
-            "INSERT INTO cities (slug, name, country, timezone, snapshot_date)"
-            " VALUES ('elsewhere', 'Elsewhere', 'XX', 'UTC', '2031-01-01') RETURNING id"
+            "INSERT INTO cities (slug, name, country, timezone, currency, snapshot_date)"
+            " VALUES ('elsewhere', 'Elsewhere', 'XX', 'UTC', 'USD', '2031-01-01') RETURNING id"
         ).fetchone()[0]  # type: ignore[index]
         add_place(
             cur, city, "Blue Note Cellar", "venue", 100, vector(jazz=1), aspects={"noise": -0.8}
@@ -177,8 +177,8 @@ def test_filtered_vector_search_still_fills_the_limit(conn: psycopg.Connection[A
     # iterative scanning can stop short of the limit.
     with conn.cursor() as cur:
         city = cur.execute(
-            "INSERT INTO cities (slug, name, country, timezone, snapshot_date)"
-            " VALUES ('crowded', 'Crowded', 'XX', 'UTC', '2031-01-01') RETURNING id"
+            "INSERT INTO cities (slug, name, country, timezone, currency, snapshot_date)"
+            " VALUES ('crowded', 'Crowded', 'XX', 'UTC', 'USD', '2031-01-01') RETURNING id"
         ).fetchone()[0]  # type: ignore[index]
         for i in range(300):
             add_place(cur, city, f"Jazz Venue {i}", "venue", i, vector(jazz=1, food=i / 1000))

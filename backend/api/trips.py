@@ -105,7 +105,7 @@ async def get_trip(trip_id: uuid.UUID, session: Session) -> TripView:
     trip = (
         await session.execute(
             text(
-                "SELECT t.*, c.slug AS city_slug, c.name AS city_name,"
+                "SELECT t.*, c.slug AS city_slug, c.name AS city_name, c.currency AS city_currency,"
                 " c.snapshot_date AS city_snapshot_date,"
                 " (SELECT COALESCE(max(seq), 0) FROM trip_events WHERE trip_id = t.id) AS last_seq"
                 " FROM trips t LEFT JOIN cities c ON c.id = t.city_id WHERE t.id = :id"
@@ -130,6 +130,7 @@ async def get_trip(trip_id: uuid.UUID, session: Session) -> TripView:
         outcome=trip.outcome,
         mode=trip.mode,
         failure_reason=trip.failure_reason,
+        home_currency=trip.home_currency,
         fallbacks=trip.fallbacks,
         question=trip.question,
         explanation=trip.explanation,
@@ -137,7 +138,10 @@ async def get_trip(trip_id: uuid.UUID, session: Session) -> TripView:
         city=None
         if trip.city_slug is None
         else CityRef(
-            slug=trip.city_slug, name=trip.city_name, snapshot_date=trip.city_snapshot_date
+            slug=trip.city_slug,
+            name=trip.city_name,
+            currency=trip.city_currency,
+            snapshot_date=trip.city_snapshot_date,
         ),
         constraints=None
         if constraints is None

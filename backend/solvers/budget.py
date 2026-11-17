@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from ortools.algorithms.python import knapsack_solver
 
+from backend.money import format_minor
 from backend.solvers.models import Candidate, Hotel, TripSpec
 
 
@@ -20,33 +21,36 @@ class BudgetOption:
     hotel: Hotel
     affordable: tuple[Candidate, ...]  # the stops to hand the router
     over_budget: tuple[Candidate, ...]  # paid stops the budget can't also cover
-    cost_cents: int  # hotel plus every affordable stop: the most the trip can cost
+    cost_minor: int  # hotel plus every affordable stop: the most the trip can cost
 
 
 @dataclass(frozen=True)
 class Shortfall:
     """No hotel works. `binding_constraint` is ready for the explanation stage."""
 
-    short_by_cents: int
+    short_by_minor: int
     hotel: Hotel
+    currency: str | None = None
 
     @property
     def binding_constraint(self) -> str:
         return (
-            f"budget: ${self.short_by_cents / 100:,.0f} short for the nights at the cheapest"
+            f"budget: {format_minor(self.short_by_minor, self.currency)} short for the nights"
+            " at the cheapest"
             f" hotel ({self.hotel.name}) plus the must-include places"
         )
 
 
 def pack(trip: TripSpec, hotel: Hotel, candidates: list[Candidate]) -> BudgetOption | int:
-    """The best affordable set with this hotel, or how many cents short the essentials are."""
-    hotel_cost = trip.nights * hotel.price_cents_per_night
-    if trip.budget_cents is None:
+    """The best affordable set with this hotel, or how far short (in minor units) the essentials
+    are."""
+    hotel_cost = trip.nights * hotel.price_minor_per_night
+    if trip.budget_minor is None:
         return BudgetOption(hotel, tuple(candidates), (), hotel_cost + _cost(trip, candidates))
 
-    forced = [c for c in candidates if c.must_include or c.price_cents == 0]
-    optional = [c for c in candidates if not (c.must_include or c.price_cents == 0)]
-    remaining = trip.budget_cents - hotel_cost - _cost(trip, forced)
+    forced = [c for c in candidates if c.must_include or c.price_minor == 0]
+    optional = [c for c in candidates if not (c.must_include or c.price_minor == 0)]
+    remaining = trip.budget_minor - hotel_cost - _cost(trip, forced)
     if remaining < 0:
         return -remaining
 
@@ -79,11 +83,11 @@ def options(
     if not shortfalls:
         raise ValueError("no hotels to choose from")
     short, _, hotel = min(shortfalls)
-    return Shortfall(short, hotel)
+    return Shortfall(short, hotel, trip.currency)
 
 
 def _cost(trip: TripSpec, stops: list[Candidate]) -> int:
-    return trip.travelers * sum(c.price_cents for c in stops)
+    return trip.travelers * sum(c.price_minor for c in stops)
 
 
 def _knapsack(trip: TripSpec, items: list[Candidate], capacity: int) -> set[int]:
@@ -94,7 +98,7 @@ def _knapsack(trip: TripSpec, items: list[Candidate], capacity: int) -> set[int]
     )
     solver.init(
         [max(c.value, 0) + 1 for c in items],
-        [[c.price_cents * trip.travelers for c in items]],
+        [[c.price_minor * trip.travelers for c in items]],
         [capacity],
     )
     solver.solve()

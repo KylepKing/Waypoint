@@ -110,7 +110,7 @@ class PlaceRepository:
             SELECT p.id::text, p.name, p.category,
                    ST_Y(p.location::geometry), ST_X(p.location::geometry),
                    {similarity}, {distance}, p.description,
-                   p.visit_min_minutes, p.visit_max_minutes, p.price_cents,
+                   p.visit_min_minutes, p.visit_max_minutes, p.price_minor,
                    coalesce((SELECT jsonb_object_agg(a.aspect, a.score) FROM place_aspects a
                              WHERE a.place_id = p.id), '{{}}'::jsonb)
             FROM places p
@@ -191,6 +191,13 @@ class PlaceRepository:
                 return str(slug)
         return None
 
+    def city_currency(self, slug: str) -> str:
+        """The ISO 4217 code a loaded city's prices are in."""
+        row = self.conn.execute("SELECT currency FROM cities WHERE slug = %s", (slug,)).fetchone()
+        if row is None:
+            raise UnknownCity(slug)
+        return str(row[0])
+
     def city_names(self) -> list[str]:
         return [r[0] for r in self.conn.execute("SELECT name FROM cities ORDER BY name").fetchall()]
 
@@ -249,7 +256,7 @@ def _hit(row: Sequence[Any], query: PlaceQuery) -> PlaceHit:
         description=description,
         visit_min_minutes=vmin,
         visit_max_minutes=vmax,
-        price_cents=price,
+        price_minor=price,
         aspects=aspect_scores,
         reasons=_reasons(query, aspect_scores),
     )

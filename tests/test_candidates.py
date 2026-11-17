@@ -19,7 +19,7 @@ def test_values_when_every_score_is_equal() -> None:
 
 def test_trip_spec_from_request_parts() -> None:
     parts = TripRequestParts(
-        dates=(date(2031, 1, 1),), day_start=time(8, 30), day_end=time(20), budget_cents=5000
+        dates=(date(2031, 1, 1),), day_start=time(8, 30), day_end=time(20), budget_minor=5000
     )
     spec = parts.trip_spec()
-    assert (spec.day_start, spec.day_end, spec.budget_cents) == (510, 1200, 5000)
+    assert (spec.day_start, spec.day_end, spec.budget_minor) == (510, 1200, 5000)

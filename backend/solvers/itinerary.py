@@ -234,8 +234,8 @@ def assemble(
         status = "infeasible"
         reason = {d.place_id: d.reason for d in dropped}[missing[0].place_id]
         binding = f"must_include: {missing[0].name} ({explain_drop(reason)})"
-    cost = trip.nights * hotel.price_cents_per_night + trip.travelers * sum(
-        c.price_cents for c in candidates if c.place_id in visited
+    cost = trip.nights * hotel.price_minor_per_night + trip.travelers * sum(
+        c.price_minor for c in candidates if c.place_id in visited
     )
     return SolveResult(
         status=status,
@@ -243,7 +243,7 @@ def assemble(
         dropped=dropped,
         binding_constraint=binding,
         hotel_id=hotel.place_id,
-        cost_cents=cost,
+        cost_minor=cost,
         solver=solver,
     )
 

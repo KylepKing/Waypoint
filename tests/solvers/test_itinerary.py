@@ -131,7 +131,7 @@ def test_unroutable_place_is_dropped_as_unreachable() -> None:
 def test_cost_counts_hotel_nights_and_stops_per_traveler() -> None:
     cands = [place("tour", 300, price=3000), place("free", 200)]
     result = solve(trip(MON, TUE, travelers=2), hotel(price=20000), cands)
-    assert result.cost_cents == 2 * 20000 + 2 * 3000
+    assert result.cost_minor == 2 * 20000 + 2 * 3000
 
 
 def test_no_candidates_is_a_valid_empty_plan() -> None:

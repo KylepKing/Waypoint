@@ -108,7 +108,7 @@ class DbReference:
 
     def _load(self, city: str) -> list[PlaceFacts]:
         rows = self.conn.execute(
-            "SELECT p.id, p.name, p.category, p.price_cents FROM places p"
+            "SELECT p.id, p.name, p.category, p.price_minor FROM places p"
             " JOIN cities c ON c.id = p.city_id WHERE c.slug = %s",
             (city,),
         ).fetchall()

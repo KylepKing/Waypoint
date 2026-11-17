@@ -47,7 +47,8 @@ class TripRequestParts:
     day_start: time = time(9, 0)
     day_end: time = time(22, 0)
     travelers: int = 1
-    budget_cents: int | None = None
+    budget_minor: int | None = None
+    currency: str | None = None  # of the budget and every price (decision 9)
     must_include: frozenset[str] = frozenset()  # place ids
     meals: tuple[MealSlot, ...] = DEFAULT_MEALS
 
@@ -57,7 +58,8 @@ class TripRequestParts:
             day_start=minutes_of(self.day_start),
             day_end=minutes_of(self.day_end),
             travelers=self.travelers,
-            budget_cents=self.budget_cents,
+            budget_minor=self.budget_minor,
+            currency=self.currency,
             meals=self.meals,
         )
 
@@ -120,7 +122,7 @@ def build(
                 location=Location(hit.lat, hit.lon),
                 visit_minutes=hit.visit_min_minutes,
                 value=values[hit.id],
-                price_cents=hit.price_cents or 0,
+                price_minor=hit.price_minor or 0,
                 windows=windows,
                 must_include=hit.id in request.must_include,
                 meal=hit.category in MEAL_CATEGORIES,
@@ -132,7 +134,7 @@ def build(
     return SolverInput(
         trip=request.trip_spec(),
         candidates=candidates,
-        hotels=[Hotel(h.id, h.name, Location(h.lat, h.lon), h.price_cents or 0) for h in hotels],
+        hotels=[Hotel(h.id, h.name, Location(h.lat, h.lon), h.price_minor or 0) for h in hotels],
         matrix=TravelMatrix(seconds),
         reasons={h.id: h.reasons for h in [*stops, *hotels]},
         travel_estimated=estimated,

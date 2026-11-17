@@ -36,8 +36,8 @@ def routers(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, int]]]:
 
 def add_city(cur: psycopg.Cursor[Any], slug: str, graph: str | None, n: int) -> list[Any]:
     city = cur.execute(
-        "INSERT INTO cities (slug, name, country, timezone, snapshot_date, routing_graph)"
-        " VALUES (%s, %s, 'XX', 'UTC', '2031-01-01', %s) RETURNING id",
+        "INSERT INTO cities (slug, name, country, timezone, currency, snapshot_date, routing_graph)"
+        " VALUES (%s, %s, 'XX', 'UTC', 'USD', '2031-01-01', %s) RETURNING id",
         (slug, slug.title(), graph),
     ).fetchone()[0]  # type: ignore[index]
     return [

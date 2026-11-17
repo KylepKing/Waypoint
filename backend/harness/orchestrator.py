@@ -19,6 +19,8 @@ Each stage records an event; the harness, not the stages, decides what happens w
   the trip is degraded, and the explanation says the times are estimates
 - verification can't check some planned stops (not configured, provider down or its breaker open,
   out of time, the trip's cap): those stops are unverified and the trip is degraded
+- the budget is in another currency than the city's prices and can't be converted: the plan is
+  made without it and degraded (stage "currency")
 - the explanation call fails: a plain template explanation, so the plan still goes out
 
 Per-stage time budget: given the job's `time_budget_seconds`, the agent loop gets what is left
@@ -73,6 +75,7 @@ Fallback = Literal[
     "routing",  # the greedy scheduler stood in for the routing solver
     "travel_times",  # OSRM unavailable: estimated walking times
     "verification",  # some planned stops couldn't be checked live
+    "currency",  # the budget couldn't be converted into the prices' currency
     "database",  # the database failed after a plan existed
     "explanation",  # template instead of the model's explanation
     "basic",  # basic mode
@@ -100,6 +103,7 @@ class TripOutcome:
     failure_reason: str | None = None  # why the trip is degraded or basic: the first failure
     constraints: TripConstraints | None = None
     city: str | None = None  # the loaded city's slug, once resolved
+    home_currency: str | None = None  # the traveler's (ISO 4217), when known
     question: str | None = None
     result: SolveResult | None = None
     names: dict[str, str] = field(default_factory=dict)
@@ -145,11 +149,13 @@ def plan_request(
     time_budget_seconds: float | None = None,
     now: Callable[[], float] = clock.monotonic,
     verification: VerifyStage | None = None,
+    home_currency: str | None = None,
 ) -> TripOutcome:
     """`verification` None leaves the layer out entirely (stops are not verified, nothing is
     degraded for it): for tests and evaluation arms. The worker always passes one."""
     budget = _Budget(None if time_budget_seconds is None else now() + time_budget_seconds, now)
     outcome = TripOutcome(request, ledger=Ledger(cap_usd=max_cost_usd), on_event=on_event)
+    outcome.home_currency = home_currency
     outcome.prompt_versions = {
         n: prompts.load(n).id for n in ("parse", "agent", "explain", "basic")
     }
@@ -204,6 +210,13 @@ def plan_request(
         outcome.degrade(
             "the routing solver gave up; the greedy scheduler planned the days", "routing"
         )
+    spend = state.constraints.budget
+    if spend is not None and state.applicable_budget() is None:
+        outcome.degrade(
+            f"the budget is in {spend.currency} but prices here are in {state.currency}, and"
+            " there are no exchange rates to convert it, so the plan ignores the budget",
+            "currency",
+        )
     if state.solver_input.travel_estimated:
         outcome.degrade(
             "the routing service is unavailable; walking times are estimated from distance",
@@ -257,7 +270,14 @@ def _resolve(
         outcome.event("parsed", f"no data for {outcome.constraints.city!r}")
         return None
     outcome.city = city
-    return TripState(city, outcome.constraints, repo, ensure_travel_times, chain_options)
+    currency = repo.city_currency(city)
+    # A budget stated without a currency is in the traveler's own, else the destination's.
+    outcome.constraints = outcome.constraints.with_budget_currency(
+        outcome.home_currency or currency
+    )
+    return TripState(
+        city, outcome.constraints, repo, ensure_travel_times, chain_options, currency=currency
+    )
 
 
 def _retrieve_and_solve(
@@ -380,7 +400,7 @@ def _agent_messages(request: str, c: TripConstraints) -> list[dict[str, Any]]:
         "request": request,
         "dates": f"{c.start_date}, {c.nights} nights",
         "travelers": c.travelers,
-        "budget_usd": None if c.budget_cents is None else c.budget_cents / 100,
+        "budget": None if c.budget is None else str(c.budget),
         "interests": c.interests,
         "lodging_prefs": c.lodging_prefs,
         "day": f"{c.day_start:%H:%M}-{c.day_end:%H:%M}",
@@ -443,6 +463,7 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
         "relaxed_to_fit": outcome.relaxed,
         "walking_times": "estimated" if estimated else "real",
         "prices_known": False,
+        "budget_applied": "currency" not in outcome.fallbacks,
         "live_checks": _live_checks(outcome),
     }
     if not budget.room_for_a_call():
@@ -485,10 +506,15 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
             warnings += (
                 f" We couldn't check these stops' hours live: {', '.join(checks['not_checked'])}."
             )
+        budget_note = (
+            "Your budget is in a different currency from the prices here and couldn't be"
+            " converted, so the plan doesn't take it into account."
+            if "currency" in outcome.fallbacks
+            else "Prices for the stops are unknown, so the budget covers the hotel only."
+        )
         return (
             f"Your {outcome.constraints.nights}-night plan is ready: every stop fits its opening "
-            f"hours and {walking}. Prices for the stops are "
-            f"unknown, so the budget covers the hotel only.{warnings}{given_up}"
+            f"hours and {walking}. {budget_note}{warnings}{given_up}"
         )
     return f"No plan fits as asked: {outcome.result.binding_constraint}.{given_up}"
 

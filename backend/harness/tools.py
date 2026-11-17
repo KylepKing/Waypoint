@@ -18,6 +18,7 @@ from datetime import timedelta
 from typing import Any
 
 from backend.harness.constraints import TripConstraints
+from backend.money import Money
 from backend.pipeline.parse_hours import effective_spans
 from backend.retrieval.candidates import SolverInput, TripRequestParts, build
 from backend.retrieval.queries import Area, PlaceHit, PlaceQuery, merge
@@ -49,6 +50,7 @@ class TripState:
     solver_input: SolverInput | None = None
     result: SolveResult | None = None
     solves: int = 0
+    currency: str | None = None  # the city's (ISO 4217): what its places' prices are in
     # Runs before every solve: the verification stage (backend/harness/verify.py), when wired.
     before_solve: Callable[["TripState"], object] | None = None
 
@@ -56,6 +58,13 @@ class TripState:
         for hit in hits:
             pool = self.hotels if hit.category == "hotel" else self.stops
             pool[hit.id] = merge([pool[hit.id]], [hit])[0] if hit.id in pool else hit
+
+    def applicable_budget(self) -> Money | None:
+        """The budget, if it's in the currency the prices are in. Converting between currencies
+        needs exchange rates (decision 9.2); until then a budget in another currency is left out
+        of the solve, and the harness says so."""
+        budget = self.constraints.budget
+        return budget if budget is not None and budget.currency == self.currency else None
 
     def names(self) -> dict[str, str]:
         return {h.id: h.name for h in [*self.stops.values(), *self.hotels.values()]}
@@ -199,7 +208,9 @@ def get_place_details(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
                 "description": (hit.description or "")[:200],
                 "hours_on_trip_days": opening,
                 "aspects": {k: round(v, 2) for k, v in hit.aspects.items()},
-                "price_cents": hit.price_cents,
+                "price": None
+                if hit.price_minor is None or state.currency is None
+                else str(Money(hit.price_minor, state.currency)),
             }
         )
     return {"places": details}
@@ -231,7 +242,8 @@ def solve_itinerary(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
         day_start=c.day_start,
         day_end=c.day_end,
         travelers=c.travelers,
-        budget_cents=c.budget_cents,
+        budget_minor=budget.minor if (budget := state.applicable_budget()) else None,
+        currency=state.currency,
         must_include=frozenset(state.must_include),
     )
     solver_input = build(

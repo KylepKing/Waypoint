@@ -18,6 +18,7 @@ full plan (mode "full"); it just says what it left out.
 from collections.abc import Callable
 
 from backend.harness.tools import TripState, solve_itinerary
+from backend.money import format_minor
 from backend.retrieval.queries import PlaceQuery
 from backend.solvers.itinerary import explain_drop
 
@@ -132,12 +133,14 @@ def _hotel_step(state: TripState) -> str | None:
 
 def _paid_must_include_step(state: TripState) -> str | None:
     paid = [
-        (state.stops[pid].price_cents or 0, pid)
+        (state.stops[pid].price_minor or 0, pid)
         for pid in state.must_include
-        if pid in state.stops and (state.stops[pid].price_cents or 0) > 0
+        if pid in state.stops and (state.stops[pid].price_minor or 0) > 0
     ]
     if not paid:
         return None
     price, pid = max(paid)
     asked = state.must_include.pop(pid)
-    return f"left out {asked}, whose ${price / 100:,.0f} entry didn't fit the budget"
+    return (
+        f"left out {asked}, whose {format_minor(price, state.currency)} entry didn't fit the budget"
+    )
