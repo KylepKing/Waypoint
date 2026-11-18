@@ -8,6 +8,8 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, ".", "");
   return {
     plugins: [react(), tailwindcss()],
+    // MapLibre alone is ~800 kB (220 kB gzipped); it is its own chunk, loaded with the itinerary.
+    build: { chunkSizeWarningLimit: 900 },
     server: {
       port: 5173,
       proxy: {

@@ -68,3 +68,50 @@
 .march {
   animation: dash 2.4s linear infinite;
 }
+
+/* Map pins and popups, from the prototype */
+.wp-pin {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  background: #13213c;
+  color: #fffcf6;
+  font: 600 12px/1 "JetBrains Mono", monospace;
+  border: 2.5px solid #fffcf6;
+  box-shadow: 0 3px 10px rgba(19, 33, 60, 0.35);
+  transition: transform 0.15s, background 0.15s;
+}
+.wp-pin.is-hot,
+.wp-pin:hover {
+  transform: scale(1.22);
+  background: #e0592a;
+}
+.wp-hotel {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transform: rotate(45deg);
+  background: #e0592a;
+  border: 2.5px solid #fffcf6;
+  border-radius: 8px 8px 8px 2px;
+  box-shadow: 0 3px 12px rgba(224, 89, 42, 0.45);
+}
+.wp-hotel span {
+  transform: rotate(-45deg);
+  color: #fff;
+  font: 700 11px/1 "JetBrains Mono", monospace;
+}
+.maplibregl-ctrl-attrib {
+  font-size: 10px;
+}
+.maplibregl-popup-content {
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-family: "Instrument Sans", sans-serif;
+  box-shadow: 0 8px 24px rgba(19, 33, 60, 0.18);
+}

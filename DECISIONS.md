@@ -221,6 +221,12 @@ change.
 (cheapest, self-hosted pmtiles), or Stadia. Note that a vector-tile provider means rewriting the
 prototype's raster `style` block — so keep that block isolated in one module.
 
+**Update 2026-11-18 (Phase 9.4):** CARTO's free basemaps now need an API key (tiles without one
+carry an "API KEY REQUIRED" watermark), so the development default is OpenStreetMap's own raster
+tiles, which allow light use like this under their tile policy but not a public site. The style
+lives in `frontend/src/map/basemap.ts`, and a provider is still an env change. The launch decision
+above is unchanged.
+
 ---
 
 ## 8. Uncovered cities — built on demand, not basic mode
