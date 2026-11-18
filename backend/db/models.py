@@ -406,6 +406,8 @@ class TripStop(Base):
     # the URLs behind it.
     flag: Mapped[str | None] = mapped_column(Text)
     flag_sources: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    # Not in the spec's DDL: why retrieval picked the stop ("matched: jazz"), for evidence chips.
+    reasons: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
 
 
 class TripEvent(Base):

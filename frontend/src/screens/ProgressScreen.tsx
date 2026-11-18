@@ -44,7 +44,7 @@ export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
   const request = trip.data?.request ?? "";
   const edit = () => onEdit(request);
   const elapsed = useElapsed(trip.data?.started_at ?? null, trip.data?.finished_at ?? null);
-  const stages = stageStatuses(events, end !== null && end.status !== "done");
+  const stages = stageStatuses(events, end !== null);
   const feed = useRef<HTMLDivElement>(null);
   useEffect(() => {
     feed.current?.scrollTo({ top: feed.current.scrollHeight }); // returns a Promise in new browsers

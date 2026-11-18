@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { TopBar, type Screen } from "./components/TopBar";
 import { ProgressScreen } from "./screens/ProgressScreen";
 import { RequestScreen } from "./screens/RequestScreen";
+import { ResultScreen } from "./screens/ResultScreen";
 
 // The trip being followed lives in the URL (?trip=<id>), so a reload or a shared link resumes it.
 function tripInUrl(): string | null {
@@ -20,6 +21,9 @@ export function App() {
   const [tripId, setTripId] = useState<string | null>(tripInUrl);
   const [screen, setScreen] = useState<Screen>(tripId ? "progress" : "request");
   const [request, setRequest] = useState("");
+  useEffect(() => {
+    window.scrollTo(0, 0); // each screen starts at its top (braces: it returns a Promise)
+  }, [screen]);
 
   const toRequest = () => {
     setTripInUrl(null);
@@ -50,11 +54,13 @@ export function App() {
           }}
         />
       ) : (
-        // The itinerary screen comes in Phase 9.3.
-        <main className="topo min-h-[calc(100vh-64px)] px-4 py-16 text-center">
-          <p className="font-mono text-xs uppercase tracking-widest text-muted">Itinerary</p>
-          <p className="mt-2 font-display text-3xl">{tripId}</p>
-        </main>
+        <ResultScreen
+          tripId={tripId}
+          onEdit={(text) => {
+            setRequest(text);
+            toRequest();
+          }}
+        />
       )}
     </div>
   );
