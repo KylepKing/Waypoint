@@ -103,7 +103,7 @@ class OpeningHours:
         for rule in self.rules:
             if rule.matches(d, is_holiday):
                 spans = spans + rule.spans if rule.additional and rule.spans else rule.spans
-        return tuple(sorted(set(spans)))
+        return _merged(spans)
 
 
 # --- parsing -------------------------------------------------------------------------------------
@@ -277,6 +277,32 @@ def _time_span(m: re.Match[str]) -> TimeSpan:
     crosses = end >= 24 * 60
     closes = end - 24 * 60 if crosses else end
     return TimeSpan(time(h1, m1), time(closes // 60, closes % 60), crosses)
+
+
+def _merged(spans: Iterable[TimeSpan]) -> tuple[TimeSpan, ...]:
+    """The windows, sorted, with overlapping ones joined. Additional rules can overlap: with
+    "Mo-Sa 09:00-01:00, Su,PH 09:00-24:00" a holiday Friday has both, which is one window
+    09:00-01:00 (and two rows opening at 09:00 would break the exceptions table's key). Windows
+    that only touch (10:00-14:00, 14:00-18:00) stay as written. None grows past a day."""
+    joined: list[list[int]] = []
+    for start, end in sorted({_minutes(s) for s in spans}):
+        if joined and start < joined[-1][1]:
+            joined[-1][1] = min(max(joined[-1][1], end), joined[-1][0] + 24 * 60)
+        else:
+            joined.append([start, end])
+    return tuple(_span_of(start, end) for start, end in joined)
+
+
+def _minutes(s: TimeSpan) -> tuple[int, int]:
+    start = s.opens.hour * 60 + s.opens.minute
+    end = s.closes.hour * 60 + s.closes.minute + (24 * 60 if s.crosses_midnight else 0)
+    return start, end
+
+
+def _span_of(start: int, end: int) -> TimeSpan:
+    crosses = end >= 24 * 60
+    closes = end - 24 * 60 if crosses else end
+    return TimeSpan(time(start // 60, start % 60), time(closes // 60, closes % 60), crosses)
 
 
 def _skip_space(text: str, pos: int) -> int:

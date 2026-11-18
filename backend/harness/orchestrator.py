@@ -50,7 +50,7 @@ Synchronous; backend/jobs runs it as a background job, streaming events through 
 import json
 import time as clock
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any, Literal
 
@@ -262,11 +262,20 @@ def plan_request(
         outcome.event(
             "solved", "walking times are estimated from distance: no walking routes for this city"
         )
+    planned = {s.place_id for d in state.result.days for s in d.stops}
     if verification is not None:
-        planned = {s.place_id for d in state.result.days for s in d.stops}
         outcome.checks = verification.stop_checks(planned)
         if (reason := verification.degraded_reason(planned)) is not None:
             outcome.degrade(reason, "verification")
+    assumed = planned & state.solver_input.hours_assumed
+    for pid in assumed:  # a stronger flag (may be closed) stands
+        check = outcome.checks.get(pid, StopCheck(checked=False))
+        if check.flag is None:
+            outcome.checks[pid] = replace(check, verified=False, flag="hours_unconfirmed")
+    if assumed:
+        outcome.event(
+            "solved", f"{len(assumed)} stops planned at typical hours: no opening hours found"
+        )
     outcome.status = "planned" if state.result.status in ("optimal", "feasible") else "infeasible"
     outcome.event("solved", f"{state.result.status} via {state.result.solver}")
 
@@ -583,6 +592,12 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
             if flagged
             else ""
         )
+        if checks["hours_unconfirmed"]:
+            warnings += (
+                " We couldn't find opening hours for these, so they're planned at hours typical"
+                f" for their kind of place; check before you go: "
+                f"{', '.join(checks['hours_unconfirmed'])}."
+            )
         if checks["not_checked"]:
             warnings += (
                 f" We couldn't check these stops' hours live: {', '.join(checks['not_checked'])}."
@@ -594,8 +609,9 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
             else "Prices for the stops are unknown, so the budget covers the hotel only."
         )
         return (
-            f"Your {outcome.constraints.nights}-night plan is ready: every stop fits its opening "
-            f"hours and {walking}. {budget_note}{warnings}{given_up}"
+            f"Your {outcome.constraints.nights}-night plan is ready: every stop fits its"
+            f"{' known' if checks['hours_unconfirmed'] else ''} opening hours and {walking}."
+            f" {budget_note}{warnings}{given_up}"
         )
     return f"No plan fits as asked: {outcome.result.binding_constraint}.{given_up}"
 
@@ -606,6 +622,7 @@ def _live_checks(outcome: TripOutcome) -> dict[str, list[str]]:
         "verified": [],
         "may_be_closed": [],
         "hours_may_have_changed": [],
+        "hours_unconfirmed": [],
         "not_checked": [],
     }
     for pid, check in sorted(outcome.checks.items(), key=lambda kv: outcome.names.get(kv[0], "")):

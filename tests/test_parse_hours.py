@@ -108,6 +108,27 @@ def test_hours_past_24_are_overnight() -> None:
     assert parse("Mo-Sa 18:00-26:00").spans_on(MON) == (span("18:00", "02:00", crosses=True),)
 
 
+def test_overlapping_additional_rules_are_one_window() -> None:
+    # Found live in Ljubljana: on a holiday Monday-Saturday both rules apply ("," adds a rule).
+    hours = parse("Mo-Sa 09:00-01:00, Su,PH 09:00-24:00")
+    assert hours.spans_on(MON, is_holiday=True) == (span("09:00", "01:00", crosses=True),)
+    assert hours.spans_on(MON) == (span("09:00", "01:00", crosses=True),)
+    touching = parse("Mo 10:00-14:00, Mo 14:00-18:00")
+    assert touching.spans_on(MON) == (span("10:00", "14:00"), span("14:00", "18:00"))
+    nested = parse("Mo 10:00-18:00, Mo 12:00-14:00")
+    assert nested.spans_on(MON) == (span("10:00", "18:00"),)
+
+
+def test_holiday_exceptions_never_repeat_a_window(  # the table's key: place, date, opens
+) -> None:
+    holiday = date(2026, 12, 25)  # a Friday
+    _, exceptions = materialize(
+        parse("Mo-Sa 09:00-01:00, Su,PH 09:00-24:00"), holiday, holiday, {holiday}
+    )
+    keys = [(e.day, e.span.opens if e.span else None) for e in exceptions]
+    assert len(keys) == len(set(keys))
+
+
 def test_closing_at_24_00_is_midnight() -> None:
     assert parse("Mo 10:00-24:00").spans_on(MON) == (span("10:00", "00:00", crosses=True),)
 

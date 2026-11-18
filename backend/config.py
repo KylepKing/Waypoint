@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     # Per trip: at most this many stops are checked (each web check is a search plus up to three
     # cheap-model reads), and one round of checks waits at most this long before solving.
     verify_max_places: int = Field(default=20, ge=0)
+    # A place with no hours that a lookup found nothing for isn't looked up again for this long.
+    hours_lookup_retry_days: int = Field(default=30, ge=0)
     verify_deadline_seconds: float = Field(default=30, gt=0)
     # The request header the hosting edge puts the visitor's country in (e.g. CF-IPCountry,
     # CloudFront-Viewer-Country). Unset: not behind such an edge, so the header isn't trusted.

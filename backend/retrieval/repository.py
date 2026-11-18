@@ -7,6 +7,7 @@ One statement per search combines meaning (vector distance on the description em
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import psycopg
@@ -47,7 +48,7 @@ class PlaceRepository:
     def search(self, query: PlaceQuery) -> list[PlaceHit]:
         """Ranked places for one query: by meaning when it has text, else nearest first (else by
         name). Each hit says why it was retrieved."""
-        city_id = self._city_id(query.city)
+        city_id, kind = self._city(query.city)
         vector = None
         if query.text:
             if self.embedder is None:
@@ -65,7 +66,9 @@ class PlaceRepository:
         if query.exclude_ids:
             where.append(sql.SQL("p.id <> ALL(%(exclude)s::uuid[])"))
             params["exclude"] = list(query.exclude_ids)
-        if query.require_hours:
+        # In a city built on demand most places have no OSM hours: they're offered anyway, and get
+        # looked up before solving, or planned at typical hours, flagged (8b.5).
+        if query.require_hours and kind != "on_demand":
             where.append(
                 sql.SQL(
                     "(p.category = 'hotel'"
@@ -134,9 +137,14 @@ class PlaceRepository:
     def hours(self, place_ids: Sequence[str]) -> dict[str, PlaceHours]:
         """Each place's weekly opening rows and dated exceptions; places with none are absent."""
         result: dict[str, PlaceHours] = {}
+        # A place's weekly hours come from one source: hours a live lookup corroborated, where
+        # there are any, else OSM's (never a union of the two).
         for pid, weekday, opens, closes, crosses, valid_from, valid_to in self.conn.execute(
             "SELECT place_id::text, weekday, opens, closes, crosses_midnight, valid_from, valid_to"
-            " FROM opening_hours WHERE place_id = ANY(%s::uuid[])",
+            " FROM (SELECT *, rank() OVER (PARTITION BY place_id"
+            "   ORDER BY array_position(ARRAY['verification', 'osm'], source)) AS r"
+            "   FROM opening_hours WHERE place_id = ANY(%s::uuid[])) h"
+            " WHERE r = 1",
             (list(place_ids),),
         ):
             row = WeeklyRow(weekday, TimeSpan(opens, closes, crosses), valid_from, valid_to)
@@ -154,6 +162,25 @@ class PlaceRepository:
             span = None if closed else TimeSpan(opens, closes, crosses)
             result.setdefault(pid, PlaceHours()).exceptions.append(ExceptionRow(day, span))
         return result
+
+    def hourless(self, place_ids: Sequence[str]) -> dict[str, datetime | None]:
+        """The places with no weekly hours from any source, and when a lookup last ran for each
+        (None: never)."""
+        rows = self.conn.execute(
+            "SELECT p.id::text, p.hours_checked_at FROM places p WHERE p.id = ANY(%s::uuid[])"
+            " AND NOT EXISTS (SELECT 1 FROM opening_hours h WHERE h.place_id = p.id)",
+            (list(place_ids),),
+        ).fetchall()
+        return {r[0]: r[1] for r in rows}
+
+    def mark_hours_checked(self, place_ids: Sequence[str]) -> None:
+        """Record that a lookup ran for these places, found or not."""
+        if place_ids:
+            with self.conn.transaction():
+                self.conn.execute(
+                    "UPDATE places SET hours_checked_at = now() WHERE id = ANY(%s::uuid[])",
+                    (list(place_ids),),
+                )
 
     def identities(self, place_ids: Sequence[str]) -> dict[str, PlaceIdentity]:
         """What a live check needs to find each place on the web: its city, country and own site.
@@ -233,10 +260,14 @@ class PlaceRepository:
         return sorted(hits, key=lambda h: order[h.id])
 
     def _city_id(self, slug: str) -> Any:
-        row = self.conn.execute("SELECT id FROM cities WHERE slug = %s", (slug,)).fetchone()
+        return self._city(slug)[0]
+
+    def _city(self, slug: str) -> tuple[Any, str]:
+        """The city's id and kind (curated | on_demand)."""
+        row = self.conn.execute("SELECT id, kind FROM cities WHERE slug = %s", (slug,)).fetchone()
         if row is None:
             raise UnknownCity(slug)
-        return row[0]
+        return row[0], row[1]
 
 
 def _hit(row: Sequence[Any], query: PlaceQuery) -> PlaceHit:
