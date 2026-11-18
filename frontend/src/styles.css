@@ -1,0 +1,70 @@
+/* Design tokens lifted from the prototype (index.html at the repo root, the visual spec; DECISIONS.md
+   decision 6), before any component: the warm palette and the three typefaces, self-hosted. */
+@import "tailwindcss";
+@import "@fontsource-variable/fraunces";
+@import "@fontsource-variable/fraunces/wght-italic.css";
+@import "@fontsource/instrument-sans/400.css";
+@import "@fontsource/instrument-sans/500.css";
+@import "@fontsource/instrument-sans/600.css";
+@import "@fontsource/instrument-sans/700.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+
+@theme {
+  --color-paper: #f5f0e6;
+  --color-paper-2: #ece4d3;
+  --color-card: #fffcf6;
+  --color-ink: #13213c;
+  --color-ink-2: #2a3957;
+  --color-muted: #7a7263;
+  --color-line: #ddd3c0;
+  --color-coral: #e0592a;
+  --color-coral-soft: #fbe3d8;
+  --color-sea: #1d7285;
+  --color-sea-soft: #d8ecef;
+  --color-sun: #e9a23b;
+  --color-sun-soft: #fbefd6;
+  --color-moss: #4e7a33;
+  --color-moss-soft: #e2edd7;
+  --font-display: "Fraunces Variable", Georgia, serif;
+  --font-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    @apply bg-paper text-ink font-sans;
+  }
+  ::selection {
+    background: #e0592a33;
+  }
+}
+
+/* Topographic contour backdrop */
+.topo {
+  background-color: #f5f0e6;
+  background-image:
+    repeating-radial-gradient(ellipse at 12% 18%, transparent 0 22px, rgba(19, 33, 60, 0.055) 22px 23px),
+    repeating-radial-gradient(ellipse at 88% 72%, transparent 0 26px, rgba(19, 33, 60, 0.045) 26px 27px);
+}
+.grain::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.35;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .08 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+@keyframes dash {
+  to {
+    stroke-dashoffset: -40;
+  }
+}
+.march {
+  animation: dash 2.4s linear infinite;
+}

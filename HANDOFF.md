@@ -333,6 +333,26 @@ a New Orleans assumption, and dates are evaluated in the place's city timezone. 
   `hours_unconfirmed` (trip_stops, API, explain prompt v8); typical hours are never stored, so the
   eval checker reports those stops as unverified.
 
+### Phase 9: frontend (decision 6)
+
+`frontend/`: React + Vite + TypeScript + Tailwind v4, TanStack Query; lucide-react icons and
+self-hosted fonts (@fontsource) instead of the prototype's CDNs. Node runs fine on the Windows host
+(Smart App Control allowed esbuild), so no container: `pnpm --dir frontend install`, then
+`pnpm --dir frontend dev` (port 5173; `/api` is proxied to the FastAPI server, `VITE_API_TARGET`,
+default http://127.0.0.1:8000, so the home-currency cookie works without CORS). CI builds it (job
+`frontend`).
+
+- **9.1 (done in its PR)** Scaffold, design tokens from `index.html`, top bar, request screen
+  (free text, examples, guarantees reworded honestly for on-demand cities; no city selector, since
+  any city can be planned). Submits `POST /trips` with an Idempotency-Key per version of the text.
+- **9.2** Progress screen: `GET /trips/{id}/events` (SSE) as the stage checklist, `building` included.
+- **9.3** Result screen: day tabs, stops with times and walks, flags (`hours_unconfirmed`, ...),
+  mode banners (degraded, basic, infeasible, clarify), money with the rates attribution link,
+  walking-time estimate label, Wikivoyage attribution.
+- **9.4** MapLibre map: stay area, numbered pins, CARTO tiles behind `VITE_MAP_TILE_URL` /
+  `VITE_MAP_TILE_ATTRIBUTION` (decision 7).
+- **9.5** Stay22 affiliate links (needs the user's Stay22 account id; never created for them).
+
 ### Later: keep what trips learn (decision 11, proposed)
 
 The user wants research a trip pays for to build the catalogue, so Waypoint gets faster and cheaper
