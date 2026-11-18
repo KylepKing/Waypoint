@@ -192,7 +192,7 @@ class HoursProvider:
         ]
 
 
-def trip(conn: psycopg.Connection[Any], provider: HoursProvider) -> Any:
+def trip(conn: psycopg.Connection[Any], provider: HoursProvider, **stage: Any) -> Any:
     breaker = CircuitBreaker(threshold=3, reset_seconds=60)
     return plan_request(
         REQUEST,
@@ -200,7 +200,9 @@ def trip(conn: psycopg.Connection[Any], provider: HoursProvider) -> Any:
         PlaceRepository(conn, TopicEmbedder()),
         straight_line_times(conn),
         today=date(2031, 6, 1),
-        verification=VerifyStage(Verifier(provider, breaker=breaker, cache=EvidenceCache())),
+        verification=VerifyStage(
+            Verifier(provider, breaker=breaker, cache=EvidenceCache()), **stage
+        ),
     )
 
 
@@ -241,3 +243,14 @@ def test_a_place_nothing_is_found_for_is_planned_at_typical_hours_flagged_and_no
     second = trip(conn, again)
     assert "Gumbo Kitchen" not in [name for name, _ in again.asked]  # looked up lately
     assert second.checks[kitchen].flag == "hours_unconfirmed"
+
+
+def test_past_the_trips_lookups_a_place_gets_typical_hours_without_a_check_or_a_degradation(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    kitchen = without_hours(conn, city)
+    provider = HoursProvider()
+    outcome = trip(conn, provider, max_lookups=0)
+    assert "Gumbo Kitchen" not in [name for name, _ in provider.asked]
+    assert outcome.checks[kitchen].flag == "hours_unconfirmed"
+    assert "verification" not in outcome.fallbacks

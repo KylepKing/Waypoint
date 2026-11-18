@@ -62,6 +62,11 @@ class VerifyStage:
     unavailable: str | None = None  # why verification can't run at all
     max_places: int = field(default_factory=lambda: get_settings().verify_max_places)
     deadline_seconds: float = field(default_factory=lambda: get_settings().verify_deadline_seconds)
+    # Of those, places with no hours looked up (named places first): a live Ljubljana trip looked
+    # up 13 and kept none, at about three page reads each.
+    max_lookups: int = field(default_factory=lambda: get_settings().hours_lookup_max_places)
+    lookups: int = 0
+    not_looked_up: set[str] = field(default_factory=set)  # given typical hours unchecked
     checked: set[str] = field(default_factory=set)  # every stop given its one chance
     unverified: set[str] = field(default_factory=set)  # stops that couldn't be checked
     outcomes: dict[str, PlaceOutcome] = field(default_factory=dict)
@@ -102,12 +107,19 @@ class VerifyStage:
             for pid, at in hourless.items()
             if at is not None and datetime.now(UTC) - at < retry_after
         }
-        if recently:  # looked up lately and nothing found: typical hours, no second payment
-            self.checked.update(recently)
-            pending = [pid for pid in pending if pid not in recently]
+        # Looked up lately and nothing found, or past the trip's few hour lookups (they rarely find
+        # anything): typical hours, flagged. Not a failed check, so the plan isn't degraded for it.
+        lookups = [pid for pid in pending if pid in hourless and pid not in recently]
+        allowed = max(0, self.max_lookups - self.lookups)
+        skipped = recently | set(lookups[allowed:])
+        self.lookups += min(len(lookups), allowed)
+        if skipped:
+            self.checked.update(skipped)
+            self.not_looked_up.update(skipped)
+            pending = [pid for pid in pending if pid not in skipped]
             if not pending:
                 return
-        room = max(0, self.max_places - len(self.checked))
+        room = max(0, self.max_places - len(self.checked - self.not_looked_up))
         batch, over = pending[:room], pending[room:]
         self.checked.update(pending)
         if over:
