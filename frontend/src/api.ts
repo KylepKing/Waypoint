@@ -7,6 +7,26 @@ export interface TripAccepted {
   status: TripStatus;
 }
 
+/** The parts of GET /trips/{id} the screens read so far (backend/api/schemas.py TripView). */
+export interface TripView {
+  id: string;
+  status: TripStatus;
+  request: string;
+  started_at: string | null;
+  finished_at: string | null;
+  outcome: "planned" | "infeasible" | "clarify" | "unsupported_city" | null;
+  mode: "full" | "degraded" | "basic";
+  failure_reason: string | null;
+  question: string | null;
+  explanation: string | null;
+}
+
+export async function getTrip(tripId: string): Promise<TripView> {
+  const response = await fetch(`/api/trips/${tripId}`);
+  if (!response.ok) throw new ApiError(response.status, await errorText(response));
+  return (await response.json()) as TripView;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
