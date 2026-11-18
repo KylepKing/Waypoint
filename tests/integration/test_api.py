@@ -211,6 +211,8 @@ async def test_post_then_stream_live_then_read_the_plan(
     assert len(trip["days"]) == 2 and all(d["hotel"] for d in trip["days"])
     stops = [s for d in trip["days"] for s in d["stops"]]
     assert "Blue Note Cellar" in {s["place"]["name"] for s in stops}
+    club = next(s for s in stops if s["place"]["name"] == "Blue Note Cellar")
+    assert club["reasons"] and club["reasons"][0].startswith("matched")
     assert all(s["arrival"] < s["departure"] for s in stops)
     assert [s["sequence"] for s in trip["days"][0]["stops"]] == list(
         range(1, len(trip["days"][0]["stops"]) + 1)

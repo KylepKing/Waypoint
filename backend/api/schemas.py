@@ -74,6 +74,10 @@ class PlaceRef(BaseModel):
     category: str
     lat: float
     lon: float
+    description: str | None = None
+    # Where the description comes from. Wikivoyage text is CC BY-SA: show its page link with it.
+    description_source: Literal["wikivoyage", "osm"] | None = None
+    description_source_url: str | None = None
 
 
 class TripStopView(BaseModel):
@@ -88,6 +92,7 @@ class TripStopView(BaseModel):
     # hours_unconfirmed: no hours could be found; planned at typical hours for its kind of place
     flag: Literal["may_be_closed", "hours_may_have_changed", "hours_unconfirmed"] | None
     flag_sources: list[str]  # the pages behind the flag
+    reasons: list[str] = []  # why retrieval picked it ("matched: jazz"), for evidence chips
     price: MoneyView | None = None  # per traveler, in the place's own currency, when known
 
 

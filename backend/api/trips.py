@@ -281,7 +281,11 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID, shown: _Shown) -> lis
                 " h.id AS h_id, h.name AS h_name, h.category AS h_category,"
                 " ST_Y(h.location::geometry) AS h_lat, ST_X(h.location::geometry) AS h_lon,"
                 " s.sequence, s.arrival, s.departure, s.travel_minutes_from_previous, s.meal,"
-                " s.verified, s.flag, s.flag_sources,"
+                " s.verified, s.flag, s.flag_sources, s.reasons,"
+                " h.description AS h_description, h.description_source AS h_description_source,"
+                " h.description_source_url AS h_description_source_url,"
+                " p.description AS p_description, p.description_source AS p_description_source,"
+                " p.description_source_url AS p_description_source_url,"
                 " h.price_minor AS h_price, hc.currency AS h_currency,"
                 " p.price_minor AS p_price, pc.currency AS p_currency,"
                 " p.id AS p_id, p.name AS p_name, p.category AS p_category,"
@@ -321,6 +325,7 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID, shown: _Shown) -> lis
                     verified=r.verified,
                     flag=r.flag,
                     flag_sources=r.flag_sources,
+                    reasons=r.reasons or [],
                     price=shown.money(r.p_price, r.p_currency),
                 )
             )
@@ -337,4 +342,7 @@ def _place(row: Any, prefix: str) -> PlaceRef | None:
         category=m[f"{prefix}_category"],
         lat=m[f"{prefix}_lat"],
         lon=m[f"{prefix}_lon"],
+        description=m[f"{prefix}_description"],
+        description_source=m[f"{prefix}_description_source"],
+        description_source_url=m[f"{prefix}_description_source_url"],
     )

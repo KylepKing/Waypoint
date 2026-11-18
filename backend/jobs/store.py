@@ -137,8 +137,8 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
                 check = outcome.checks.get(stop.place_id)
                 conn.execute(
                     "INSERT INTO trip_stops (day_id, place_id, sequence, arrival, departure,"
-                    " travel_minutes_from_previous, meal, verified, flag, flag_sources)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    " travel_minutes_from_previous, meal, verified, flag, flag_sources, reasons)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         day_row[0],
                         stop.place_id,
@@ -150,6 +150,7 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
                         check is not None and check.verified,
                         None if check is None else check.flag,
                         json.dumps([] if check is None or check.flag is None else check.sources),
+                        json.dumps(list(outcome.reasons.get(stop.place_id, ()))),
                     ),
                 )
         _notify(conn, trip_id)
