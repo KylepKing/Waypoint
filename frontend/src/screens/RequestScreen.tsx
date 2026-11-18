@@ -65,8 +65,13 @@ const GUARANTEES: { title: string; detail: string; icon: LucideIcon; tone: strin
   },
 ];
 
-export function RequestScreen({ onQueued }: { onQueued: (trip: TripAccepted) => void }) {
-  const [request, setRequest] = useState("");
+interface Props {
+  initial: string;
+  onQueued: (trip: TripAccepted, request: string) => void;
+}
+
+export function RequestScreen({ initial, onQueued }: Props) {
+  const [request, setRequest] = useState(initial);
   // One key per version of the text, so a double click doesn't queue the same trip twice.
   const key = useRef({ text: "", value: crypto.randomUUID() });
   const submit = useMutation({
@@ -74,7 +79,7 @@ export function RequestScreen({ onQueued }: { onQueued: (trip: TripAccepted) => 
       if (key.current.text !== text) key.current = { text, value: crypto.randomUUID() };
       return createTrip(text, key.current.value);
     },
-    onSuccess: onQueued,
+    onSuccess: (trip, text) => onQueued(trip, text),
   });
   const ready = request.trim().length >= MIN_CHARS && !submit.isPending;
 
