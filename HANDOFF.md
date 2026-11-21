@@ -146,7 +146,7 @@ POST /trips ─► trips row + Procrastinate job ─► worker: jobs/tasks.plan_
 | `backend/retrieval/` | `queries.py`, `repository.py` (all retrieval SQL), `candidates.py` (solver input, walking estimates). |
 | `backend/solvers/` | Pure: no DB/LLM/network (enforced). `models.py` is the contract. |
 | `backend/pipeline/` | Offline CLIs and city definitions; `matrix.py` routes each city by its own graph. |
-| `eval/` | Checker, plan format, dataset, arms (`baseline`, `waypoint`, `replay`; `baseline_rag` pending), runner, retrieval eval, fallback rate. |
+| `eval/` | Checker, plan format, dataset, arms (`baseline`, `baseline_rag`, `waypoint`, `replay`), runner, retrieval eval, fallback rate. |
 
 ---
 
@@ -222,7 +222,6 @@ follow its "rules for code written before this lands".
 | **One evaluation city** | All 30 cases and the relevance set are New Orleans | Add a second city, ideally outside the US |
 | Weak search for generic text | "cocktail bar" nDCG 0.44, "things for kids" 0.62 | OSM-only descriptions give embeddings little |
 | Chain branches crowd results | "beignets and coffee" has 6 repeats in its top 10 | Collapse same-name hits |
-| `baseline_rag` arm | Still a placeholder | Needed for Phase 10's three-arm comparison |
 | CI doesn't run the eval suite | Needs a loaded city + LLM key | Rebuild a city in CI vs a self-hosted runner |
 | Model choice | Haiku 5.5 is ~1/10th of Haiku 4.5's price and supports batch | A decision-5 change; matters for Phase 8 volume |
 | Map tiles licence | CARTO is dev-only | Pick a provider before any public launch (decision 7) |

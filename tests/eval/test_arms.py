@@ -6,7 +6,7 @@ import pytest
 
 from eval.arms import (
     BASELINE_SCHEMA,
-    NotBuilt,
+    BaselineRagArm,
     ReplayArm,
     WaypointArm,
     arm_named,
@@ -101,9 +101,8 @@ def test_replay_scores_saved_plans(tmp_path: Path) -> None:
     assert ReplayArm(tmp_path).run(CASE).mode == "failed"
 
 
-def test_arms_that_need_later_phases_say_so() -> None:
-    with pytest.raises(NotBuilt, match="Phase"):
-        arm_named("baseline_rag").run(CASE)
+def test_every_arm_is_built() -> None:
+    assert isinstance(arm_named("baseline_rag"), BaselineRagArm)
     assert isinstance(arm_named("waypoint"), WaypointArm)
     with pytest.raises(ValueError, match="unknown arm"):
         arm_named("oracle")
