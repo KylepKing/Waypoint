@@ -133,3 +133,13 @@ def test_table_with_nothing_run() -> None:
     assert markdown_table([{"arm": "waypoint", "cases": 0, "skipped": "needs Phase 7"}]) == (
         "\n_waypoint: needs Phase 7_\n"
     )
+
+
+def test_results_are_written_as_cases_finish_and_a_time_cap_stops_the_run(tmp_path: Path) -> None:
+    (summary,) = run(
+        [ScriptedArm(SCRIPT)], CASES, REFERENCE, max_seconds=0, out_dir=tmp_path, progress=False
+    )
+    assert summary.results == [] and summary.skipped == "stopped: ran 0 minutes"
+    (summary,) = run([ScriptedArm(SCRIPT)], CASES[:2], REFERENCE, out_dir=tmp_path, progress=False)
+    lines = (tmp_path / "results.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["case"] for line in lines] == [c.id for c in CASES[:2]]

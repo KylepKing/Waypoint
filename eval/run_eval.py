@@ -8,7 +8,14 @@ violation), summary.json, summary.md (the comparison table) and report.html (its
 eval/report.py). A case passes when the arm's answer is right: for a feasible request, a plan
 with zero violations; for one marked expect_feasible: false, declaring it infeasible.
 
-LLM arms cost money: --max-cost-usd (default $5) stops the run once the spend reaches it.
+LLM arms cost money: --max-cost-usd (default $5) stops the run once the spend reaches it, and
+--max-minutes (default 30) once it has run that long. --case-seconds (default 180) is the full
+pipeline's time budget per case. Results are written after every case, so a run that is stopped
+keeps what it finished. Run it under a name so it can really be stopped (stopping the docker client
+alone can leave the container running, and spending):
+
+    docker compose run --rm --name waypoint-eval dev python -m eval.run_eval ...
+    docker stop waypoint-eval
 """
 
 import argparse
@@ -22,7 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from eval.arms import Arm, ArmOutput, NotBuilt, arm_named
+from eval.arms import Arm, ArmOutput, NotBuilt, WaypointArm, arm_named
 from eval.checker import KINDS, Report, check
 from eval.dataset import EvalCase, load
 from eval.reference import Reference
@@ -124,17 +131,34 @@ def run(
     reference: Reference,
     *,
     max_cost_usd: float = 5.0,
+    max_seconds: float | None = None,
+    case_seconds: float | None = None,
+    out_dir: Path | None = None,
     progress: bool = True,
 ) -> list[ArmSummary]:
+    """Every arm on every case, until the spend or time cap. With `out_dir`, each case's result is
+    appended to results.jsonl as soon as it's checked."""
     summaries = []
     spent = 0.0
+    started = clock.monotonic()
+    lines = None
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        lines = (out_dir / "results.jsonl").open("w", encoding="utf-8")
     for arm in arms:
         summary = ArmSummary(arm.name)
         summaries.append(summary)
+        _configure(arm, case_seconds, progress)
         for case in cases:
             if spent >= max_cost_usd:
                 summary.skipped = summary.skipped or f"stopped: reached the ${max_cost_usd} cap"
                 break
+            if max_seconds is not None and clock.monotonic() - started >= max_seconds:
+                summary.skipped = summary.skipped or f"stopped: ran {max_seconds / 60:.0f} minutes"
+                break
+            if progress:
+                print(f"  {arm.name:<14} {case.id:<34} ...", file=sys.stderr, flush=True)
+            case_started = clock.monotonic()
             try:
                 output = arm.run(case)
             except NotBuilt as exc:
@@ -148,19 +172,48 @@ def run(
                 arm.name, case.id, case.difficulty, case.expect_feasible, output, report
             )
             summary.results.append(result)
+            if lines is not None:
+                lines.write(json.dumps(result.as_json(), default=str) + "\n")
+                lines.flush()
             if progress:
                 verdict = "pass" if result.passed else "FAIL"
                 kinds = ",".join(k for k in KINDS if report and report.count(k)) or output.mode
-                print(f"  {arm.name:<14} {case.id:<34} {verdict}  {kinds}", file=sys.stderr)
+                took = clock.monotonic() - case_started
+                print(
+                    f"  {arm.name:<14} {case.id:<34} {verdict}  {kinds}"
+                    f"  ({took:.0f}s, ${output.cost_usd:.3f}; run total ${spent:.3f})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+    if lines is not None:
+        lines.close()
     return summaries
 
 
-def write(summaries: list[ArmSummary], out_dir: Path) -> Path:
+def _configure(arm: Arm, case_seconds: float | None, progress: bool) -> None:
+    """Give the full pipeline its per-case time budget and a progress printer."""
+    if isinstance(arm, WaypointArm):
+        if case_seconds is not None:
+            arm.time_budget_seconds = case_seconds
+        if progress:
+            case_start = [clock.monotonic()]
+
+            def show(stage: str, detail: str) -> None:
+                if stage == "parsed":
+                    case_start[0] = clock.monotonic()
+                elapsed = clock.monotonic() - case_start[0]
+                print(f"      {elapsed:5.0f}s {stage}: {detail[:100]}", file=sys.stderr, flush=True)
+
+            arm.on_event = show
+
+
+def write(summaries: list[ArmSummary], out_dir: Path, *, results_written: bool = False) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
-    with (out_dir / "results.jsonl").open("w", encoding="utf-8") as f:
-        for summary in summaries:
-            for result in summary.results:
-                f.write(json.dumps(result.as_json(), default=str) + "\n")
+    if not results_written:  # run() already appended them as it went
+        with (out_dir / "results.jsonl").open("w", encoding="utf-8") as f:
+            for summary in summaries:
+                for result in summary.results:
+                    f.write(json.dumps(result.as_json(), default=str) + "\n")
     data = [s.as_json() for s in summaries]
     (out_dir / "summary.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
     (out_dir / "summary.md").write_text(markdown_table(data), encoding="utf-8")
@@ -220,6 +273,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--case", action="append", help="only these case ids (repeatable)")
     parser.add_argument("--limit", type=int, help="at most this many cases")
     parser.add_argument("--max-cost-usd", type=float, default=5.0)
+    parser.add_argument("--max-minutes", type=float, default=30, help="stop starting cases after")
+    parser.add_argument(
+        "--case-seconds", type=float, default=180, help="the full pipeline's time budget per case"
+    )
     parser.add_argument("--out", type=Path, help="results directory (default: a new timestamp)")
     parser.add_argument("--fail-under", type=float, help="exit 1 if any arm's pass rate is below")
     args = parser.parse_args(argv)
@@ -241,8 +298,16 @@ def main(argv: list[str] | None = None) -> int:
 
     started = clock.monotonic()
     with psycopg.connect(sync_database_url()) as conn:
-        summaries = run(arms, cases, DbReference(conn), max_cost_usd=args.max_cost_usd)
-    write(summaries, out)
+        summaries = run(
+            arms,
+            cases,
+            DbReference(conn),
+            max_cost_usd=args.max_cost_usd,
+            max_seconds=args.max_minutes * 60,
+            case_seconds=args.case_seconds,
+            out_dir=out,
+        )
+    write(summaries, out, results_written=True)
     print((out / "summary.md").read_text(encoding="utf-8"))
     print(f"{len(cases)} cases in {clock.monotonic() - started:.0f}s -> {out}")
 
