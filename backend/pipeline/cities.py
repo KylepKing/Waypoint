@@ -54,10 +54,11 @@ CITIES = {
         country="US",
         timezone="America/New_York",
         extract="south-carolina-latest.osm.pbf",
-        # The city limits (the historic peninsula and its neighbourhoods), not Charleston County,
-        # which would take in the beach towns.
-        boundary_name="Charleston",
-        boundary_admin_level="8",
+        # Charleston County: the city's own boundary doesn't assemble into an area in the
+        # south-carolina extract (only "North Charleston" and the county do). The county also takes
+        # in Mount Pleasant and the beach islands, which travelers to Charleston visit anyway.
+        boundary_name="Charleston County",
+        boundary_admin_level="6",
         holiday_subdivision="SC",
         extract_url="https://download.geofabrik.de/north-america/us/south-carolina/south-carolina-latest.osm.pbf",
         wikivoyage_page="Charleston (South Carolina)",
