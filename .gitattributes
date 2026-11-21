@@ -2,3 +2,4 @@
 docker/** text eol=lf
 # Git runs hooks with sh, which chokes on CRLF.
 .githooks/** text eol=lf
+*.sh text eol=lf

@@ -1,6 +1,13 @@
-"""The cities Waypoint knows how to ingest. Adding city #2 means adding an entry here."""
+"""The curated cities: the ones loaded by the offline pipeline. Adding one means adding an entry
+here, then running scripts/add_city.sh <slug>, which downloads its extract and runs every step.
 
-from dataclasses import dataclass
+    python -m backend.pipeline.cities <slug>    # the entry as JSON (what add_city.sh reads)
+
+Any other city is built on demand instead (backend/pipeline/on_demand.py)."""
+
+import json
+import sys
+from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True)
@@ -15,6 +22,11 @@ class CityDefinition:
     boundary_admin_level: str
     # Public holidays for `PH` in opening_hours: the holidays package's country and subdivision.
     holiday_subdivision: str | None
+    # Where the extract is downloaded from (Geofabrik); None for one built on demand.
+    extract_url: str | None = None
+    # The city's English Wikivoyage article, when it isn't simply `name` (US cities are often
+    # disambiguated: "Charleston (South Carolina)").
+    wikivoyage_page: str | None = None
 
     @property
     def routing_graph(self) -> str | None:
@@ -34,5 +46,39 @@ CITIES = {
         boundary_name="Orleans Parish",
         boundary_admin_level="6",
         holiday_subdivision="LA",  # includes Mardi Gras
+        extract_url="https://download.geofabrik.de/north-america/us/louisiana-latest.osm.pbf",
+    ),
+    "charleston": CityDefinition(
+        slug="charleston",
+        name="Charleston",
+        country="US",
+        timezone="America/New_York",
+        extract="south-carolina-latest.osm.pbf",
+        # The city limits (the historic peninsula and its neighbourhoods), not Charleston County,
+        # which would take in the beach towns.
+        boundary_name="Charleston",
+        boundary_admin_level="8",
+        holiday_subdivision="SC",
+        extract_url="https://download.geofabrik.de/north-america/us/south-carolina-latest.osm.pbf",
+        wikivoyage_page="Charleston (South Carolina)",
     ),
 }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Print a city's entry as JSON, or with --fields its extract, URL and graph on one line
+    (for scripts/add_city.sh)."""
+    args = sys.argv[1:] if argv is None else argv
+    if not args or args[0] not in CITIES or args[1:] not in ([], ["--fields"]):
+        print(f"usage: python -m backend.pipeline.cities <{'|'.join(sorted(CITIES))}> [--fields]")
+        return 2
+    city = CITIES[args[0]]
+    if args[1:] == ["--fields"]:
+        print(city.extract or "-", city.extract_url or "-", city.routing_graph or "-")
+    else:
+        print(json.dumps({**asdict(city), "routing_graph": city.routing_graph}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
