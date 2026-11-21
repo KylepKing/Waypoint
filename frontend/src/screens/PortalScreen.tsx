@@ -1,18 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { Hammer, Receipt, type LucideIcon } from "lucide-react";
+import { Hammer, type LucideIcon } from "lucide-react";
 
 import { getOverview, type Me } from "../api";
 import { CitiesSection } from "../portal/CitiesSection";
+import { CostsSection } from "../portal/CostsSection";
 import { LeaderboardSection } from "../portal/LeaderboardSection";
 
 // Sections still to come (decision 12): each arrives with its part.
 const COMING: { title: string; detail: string; icon: LucideIcon; part: number }[] = [
-  {
-    title: "Costs",
-    detail: "Spend this week, month and year by service, with live key balances.",
-    icon: Receipt,
-    part: 3,
-  },
   {
     title: "Build jobs",
     detail: "Pick up to 10 cities and build them in parallel, with live progress.",
@@ -44,6 +39,7 @@ export function PortalScreen({ me }: { me: Me }) {
         <div className="mt-8 space-y-6">
           <LeaderboardSection />
           <CitiesSection />
+          <CostsSection />
         </div>
 
         <div className="mt-8 grid gap-3 sm:grid-cols-2">

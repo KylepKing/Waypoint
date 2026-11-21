@@ -202,3 +202,33 @@ export async function getLeaderboard(period: Period): Promise<Leaderboard> {
   if (!response.ok) throw new ApiError(response.status, await errorText(response));
   return (await response.json()) as Leaderboard;
 }
+
+export interface Costs {
+  recorded: Record<"week" | "month" | "year", { total_usd: number; by_purpose: Record<string, number> }>;
+  openrouter: {
+    available: boolean;
+    problem: string | null;
+    today_usd: number | null;
+    week_usd: number | null;
+    month_usd: number | null;
+    total_usd: number | null;
+    limit_usd: number | null;
+    remaining_usd: number | null;
+  };
+  tavily: {
+    available: boolean;
+    problem: string | null;
+    plan: string | null;
+    credits_used: number | null;
+    credits_limit: number | null;
+    paygo_used_usd: number | null;
+    paygo_limit_usd: number | null;
+  };
+  map_tiles: { requests_this_month: number; limit: number };
+}
+
+export async function getCosts(): Promise<Costs> {
+  const response = await fetch("/api/admin/costs");
+  if (!response.ok) throw new ApiError(response.status, await errorText(response));
+  return (await response.json()) as Costs;
+}

@@ -20,6 +20,7 @@ from typing import Any
 
 import psycopg
 
+from backend import spend
 from backend.config import get_settings
 from backend.db.session import sync_database_url
 from backend.llm.gateway import BatchRequest, run_chat_requests
@@ -143,7 +144,10 @@ def main(argv: list[str] | None = None) -> None:
             for pid, listing in matched.items()
             if args.refresh or by_id[pid][4] != "wikivoyage"
         }
-        descriptions = describe(to_describe, by_id, args.no_llm, args.resume_batch)
+        descriptions, cost = describe(to_describe, by_id, args.no_llm, args.resume_batch)
+        spend.record(
+            conn, service="openrouter", purpose="build", cost_usd=cost, detail={"city": city.slug}
+        )
 
         outcome: Counter[str] = Counter()
         with conn.cursor() as cur:
@@ -188,11 +192,12 @@ def describe(
     places: dict[Any, tuple[Any, ...]],
     no_llm: bool,
     resume_batch: str | None,
-) -> dict[Any, str]:
-    """place id -> description, from the LLM, falling back to the listing text on any failure."""
+) -> tuple[dict[Any, str], float]:
+    """place id -> description, from the LLM, falling back to the listing text on any failure;
+    and what the model calls cost."""
     fallback = {pid: listing.content for pid, listing in to_describe.items()}
     if no_llm or not to_describe:
-        return fallback
+        return fallback, 0.0
     requests = [description_request(pid, places[pid][1], li) for pid, li in to_describe.items()]
     results = run_chat_requests(
         get_settings().llm_model_cheap,
@@ -218,7 +223,7 @@ def describe(
             described[pid] = text
     if failed:
         logger.warning("%d descriptions fell back to the raw listing text", failed)
-    return described
+    return described, sum(r.cost_usd for r in results)
 
 
 if __name__ == "__main__":

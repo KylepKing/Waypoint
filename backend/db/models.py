@@ -531,3 +531,19 @@ class AuditEntry(Base):
     user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     action: Mapped[str] = mapped_column(Text)
     detail: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+
+
+class SpendEntry(Base):
+    """Not in the spec: a paid amount outside a trip (evaluation runs, description rewrites in
+    builds), for the dev portal's costs. Trips record theirs in llm_calls."""
+
+    __tablename__ = "spend_log"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    service: Mapped[str] = mapped_column(Text)
+    purpose: Mapped[str] = mapped_column(Text)
+    cost_usd: Mapped[float] = mapped_column(Numeric(12, 6, asdecimal=False))
+    detail: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
