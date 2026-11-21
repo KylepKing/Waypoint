@@ -1,7 +1,7 @@
 """The evaluation arms: interchangeable producers of plans, compared on the same cases.
 
     baseline       one LLM call with the request and no tools (spec arm 1)
-    baseline_rag   LLM with retrieval but no solver (spec arm 2; needs Phase 5)
+    baseline_rag   one LLM call given retrieved places and their hours, no solver (spec arm 2)
     waypoint       the full pipeline: the harness exactly as the worker runs it (spec arm 3)
     replay:<dir>   plans already written to <dir>/<case id>.json, from anywhere
 
@@ -179,6 +179,159 @@ def _clock(value: str) -> str:
     return datetime.strptime(value, "%H:%M").strftime("%H:%M")
 
 
+# --- baseline_rag: retrieval, then one LLM call, no solver ---------------------------------------
+
+RAG_SYSTEM = (
+    BASELINE_SYSTEM
+    + """
+You are given the places you may use: each with its id, category, location and opening hours on the
+trip's dates. Choose only from them, give each stop's place_id (and the hotel's), and schedule every
+visit inside that place's hours on that date. Walking between places takes time: allow for it."""
+)
+
+_RAG_STOP = {
+    **_STOP,
+    "properties": {**_STOP["properties"], "place_id": {"type": ["string", "null"]}},  # type: ignore[dict-item]
+    "required": [*_STOP["required"], "place_id"],  # type: ignore[misc]
+}
+RAG_SCHEMA: dict[str, Any] = json.loads(json.dumps(BASELINE_SCHEMA))  # a deep copy to change
+RAG_SCHEMA["properties"]["days"]["items"]["properties"]["stops"]["items"] = _RAG_STOP
+RAG_SCHEMA["properties"]["hotel"]["properties"]["place_id"] = {"type": ["string", "null"]}
+RAG_SCHEMA["properties"]["hotel"]["required"].append("place_id")
+
+RAG_PER_CATEGORY = 12  # places offered per category: about what the agent sees in its searches
+RAG_HOTELS = 5
+
+
+@dataclass
+class BaselineRagArm:
+    """The spec's second arm: Waypoint's own retrieval (the same repository and hybrid search),
+    then a single LLM call that must build the itinerary from those places and their hours, with
+    no agent loop and no solver. Told what every arm is told (baseline_user_message). Comparing it
+    with `waypoint` shows what the solver adds beyond good retrieval."""
+
+    name: str = "baseline_rag"
+    model: str | None = None  # default: the primary model, as the other arms use
+    repo: Callable[[], Any] | None = None  # default: the real PlaceRepository
+    chat: Callable[[str, Any], Any] | None = None  # (model, BatchRequest) -> ChatResult
+    _repo: Any = field(default=None, init=False, repr=False)
+
+    def run(self, case: EvalCase) -> ArmOutput:
+        from backend.config import get_settings
+        from backend.llm.gateway import BatchRequest
+
+        if self._repo is None:
+            self._repo = (self.repo or _real_repository)()
+        model = self.model or get_settings().llm_model_primary
+        started = clock.monotonic()
+        places = rag_places(self._repo, case)
+        request = BatchRequest(
+            case.id,
+            {
+                "messages": [
+                    {"role": "system", "content": RAG_SYSTEM},
+                    {"role": "user", "content": baseline_user_message(case) + "\n\n" + places},
+                ],
+                "max_tokens": 8000,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "itinerary", "strict": True, "schema": RAG_SCHEMA},
+                },
+            },
+        )
+        result = (self.chat or _chat_direct)(model, request)
+        elapsed = clock.monotonic() - started
+        if result.content is None:
+            return ArmOutput(None, "failed", elapsed, result.cost_usd, result.tokens, result.error)
+        try:
+            plan, declined = parse_baseline(_valid_ids(json.loads(result.content)))
+        except (ValueError, KeyError, ValidationError) as exc:
+            problem = f"unusable output: {exc}"[:500]
+            return ArmOutput(None, "failed", elapsed, result.cost_usd, result.tokens, problem)
+        mode: Mode = "infeasible" if plan is None else "basic"
+        return ArmOutput(plan, mode, elapsed, result.cost_usd, result.tokens, declined)
+
+
+def _valid_ids(raw: dict[str, Any]) -> dict[str, Any]:
+    """Drop place ids that aren't ids, so a made-up one leaves the stop to be matched by name (and
+    flagged by the checker if it doesn't exist) instead of failing the whole plan."""
+    import uuid
+
+    def clean(item: dict[str, Any] | None) -> None:
+        if item and item.get("place_id") is not None:
+            try:
+                uuid.UUID(str(item["place_id"]))
+            except ValueError:
+                item["place_id"] = None
+
+    clean(raw.get("hotel"))
+    for day in raw.get("days") or []:
+        for stop in day.get("stops") or []:
+            clean(stop)
+    return raw
+
+
+def rag_places(repo: Any, case: EvalCase) -> str:
+    """The places offered to the model, as text: hotels, then each kind of stop, found by meaning
+    for the request, with their opening hours on each trip date."""
+    from backend.pipeline.parse_hours import effective_spans
+    from backend.retrieval.queries import PlaceQuery
+
+    dates = case.trip.dates or []
+    hits = [
+        *repo.search(
+            PlaceQuery(
+                city=case.trip.city, text=case.request, categories=("hotel",), limit=RAG_HOTELS
+            )
+        ),
+        *(
+            hit
+            for category in ("attraction", "restaurant", "venue")
+            for hit in repo.search(
+                PlaceQuery(
+                    city=case.trip.city,
+                    text=case.request,
+                    categories=(category,),
+                    limit=RAG_PER_CATEGORY,
+                )
+            )
+        ),
+    ]
+    hours = repo.hours([h.id for h in hits if h.category != "hotel"])
+    lines = ["Places you may use (id | name | category | lat,lon | opening hours by date):"]
+    for h in hits:
+        if h.category == "hotel":
+            when = "hotel"
+        elif h.id not in hours:
+            when = "hours unknown"
+        else:
+            days = []
+            for d in dates:
+                spans = effective_spans(hours[h.id].weekly, hours[h.id].exceptions, d)
+                shown = ", ".join(f"{s.opens:%H:%M}-{s.closes:%H:%M}" for s in spans) or "closed"
+                days.append(f"{d} {shown}")
+            when = "; ".join(days)
+        lines.append(f"{h.id} | {h.name} | {h.category} | {h.lat:.5f},{h.lon:.5f} | {when}")
+    return "\n".join(lines)
+
+
+def _chat_direct(model: str, request: Any) -> Any:
+    from backend.llm.gateway import run_chat_direct
+
+    (result,) = run_chat_direct(model, [request], concurrency=1)
+    return result
+
+
+def _real_repository() -> Any:
+    import psycopg
+
+    from backend.db.session import sync_database_url
+    from backend.retrieval.queries import local_embedder
+    from backend.retrieval.repository import PlaceRepository
+
+    return PlaceRepository(psycopg.connect(sync_database_url()), local_embedder())
+
+
 # --- replay: plans written elsewhere --------------------------------------------------------------
 
 
@@ -341,7 +494,7 @@ def arm_named(spec: str) -> Arm:
     if spec == "baseline":
         return BaselineArm()
     if spec == "baseline_rag":
-        return PendingArm("baseline_rag", "the retrieval layer (Phase 5)")
+        return BaselineRagArm()
     if spec == "waypoint":
         return WaypointArm()
     if spec.startswith("replay:"):
