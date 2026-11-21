@@ -361,7 +361,23 @@ default http://127.0.0.1:8000, so the home-currency cookie works without CORS). 
   `GET /map/allowance` first and draw without a basemap once the month reaches
   `MAP_TILE_MONTHLY_LIMIT`. Cached tiles count too, so the count errs high; if the API can't be
   reached the basemap is skipped, so the cap holds.
-- **9.5** Stay22 affiliate links (needs the user's Stay22 account id; never created for them).
+- **9.5 deferred** (user, 2026-11-21): Stay22's sign-up asks for a website URL, and there's no
+  domain or hosting yet. Plan when it's picked up: one Allez "roam" link per trip (hotel lat/lng,
+  dates, adults, a campaign label) as a plain link, not the widget (no cookies on our site), with a
+  commission disclosure beside it; hidden in basic mode and without `VITE_STAY22_AID`.
+
+### Phase 10: results and polish
+
+- **10.1 (done)** `baseline_rag` arm: Waypoint's retrieval, then one model call; no solver.
+- **10.2 (done)** `eval/report.py`: report.html with charts for every run.
+- **10.3 (done)** Runner: per-case time budget, live progress, results written per case, run time
+  cap, `--name waypoint-eval` so `docker stop` really stops it. A small 3x3 run (cancelled) and one
+  rerun cost ~$0.92 together.
+- **10.4 (done in its PR)** README rewritten (frontend, on-demand cities, costs, eval), `CREDITS.md`
+  (every data source and licence, and where the app shows each attribution), `docs/demo-script.md`.
+- **Left: the full three-arm run over all 30 cases**, which the user saved for the end of Phase 10
+  (estimate ~$6-8; cap it at $10 and ask first), then put its numbers and `report.html` in the
+  results write-up.
 
 ### Later: keep what trips learn (decision 11, proposed)
 
