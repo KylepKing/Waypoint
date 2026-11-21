@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> None:
     city = CITIES[args.city]
     listings = [
         listing
-        for title, text in city_pages(RAW_DATA / DUMP, city.name)
+        for title, text in city_pages(RAW_DATA / DUMP, city.wikivoyage_page or city.name)
         for listing in extract_listings(title, text)
     ]
     logger.info("Wikivoyage listings for %s: %d", city.name, len(listings))
