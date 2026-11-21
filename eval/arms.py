@@ -374,6 +374,10 @@ class WaypointArm:
 
     name: str = "waypoint"
     deps: Callable[[], PipelineDeps] | None = None  # default: the real model, database and OSRM
+    # Each case's time budget (the runner's --case-seconds); default: the worker's, 90% of the job
+    # timeout. The orchestrator skips stages it has no time left for, so a slow case stops spending.
+    time_budget_seconds: float | None = None
+    on_event: Callable[[str, str], object] | None = None  # each stage as it happens (progress)
     _built: PipelineDeps | None = field(default=None, init=False, repr=False)
 
     def run(self, case: EvalCase) -> ArmOutput:
@@ -391,7 +395,8 @@ class WaypointArm:
             deps.ensure_travel_times,
             today=case.snapshot_date,
             max_cost_usd=settings.llm_trip_budget_usd,
-            time_budget_seconds=settings.job_timeout_seconds * 0.9,
+            time_budget_seconds=self.time_budget_seconds or settings.job_timeout_seconds * 0.9,
+            on_event=self.on_event,
         )
         elapsed = clock.monotonic() - started
 

@@ -92,7 +92,8 @@ docker compose run --rm dev python -m eval.fallback_rate     # fallback rate by 
 
 # Plan evaluation. Paid arms cost money: ask the user first, and cap the run.
 docker compose run --rm dev python -m eval.run_eval --arms replay:eval/runs/<dir>      # free
-docker compose run --rm dev python -m eval.run_eval --arms waypoint --limit 1 --max-cost-usd 1
+docker compose run --rm --name waypoint-eval dev python -m eval.run_eval --arms waypoint --limit 1 --max-cost-usd 1
+docker stop waypoint-eval   # the only reliable way to stop a run: stopping the client can leave it spending
 docker compose run --rm dev python -m eval.run_eval --arms baseline --limit 3 --max-cost-usd 1
 docker compose run --rm dev python -m eval.report eval/results/<run>   # charts: report.html (each run writes one)
 
