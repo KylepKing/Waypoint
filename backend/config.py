@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     # Map tiles from CARTO are free up to 1M requests a month (commercial use); maps stop using its
     # basemap once browsers have reported this many in the calendar month (backend/api/map.py).
     map_tile_monthly_limit: int = Field(default=980_000, ge=0)
+    # Dev portal sign-in (decision 12). COOKIE_SECURE must be on once served over HTTPS (hosted):
+    # browsers then send the session cookie only over HTTPS. Sessions last SESSION_HOURS.
+    cookie_secure: bool = False
+    session_hours: int = Field(default=12, gt=0, le=24 * 30)
     # Public Overpass servers, tried in order when one is busy
     # (https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances).
     overpass_urls: list[str] = [

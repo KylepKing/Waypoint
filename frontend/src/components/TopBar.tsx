@@ -1,4 +1,8 @@
-export type Screen = "request" | "progress" | "result";
+import { LayoutDashboard, LogIn, LogOut } from "lucide-react";
+
+import type { Me } from "../api";
+
+export type Screen = "request" | "progress" | "result" | "signin" | "portal";
 
 const CRUMBS: { key: Screen; label: string }[] = [
   { key: "request", label: "Request" },
@@ -6,7 +10,16 @@ const CRUMBS: { key: Screen; label: string }[] = [
   { key: "result", label: "Itinerary" },
 ];
 
-export function TopBar({ screen, onHome }: { screen: Screen; onHome: () => void }) {
+interface Props {
+  screen: Screen;
+  me: Me | null;
+  onHome: () => void;
+  onSignIn: () => void;
+  onPortal: () => void;
+  onSignOut: () => void;
+}
+
+export function TopBar({ screen, me, onHome, onSignIn, onPortal, onSignOut }: Props) {
   const current = CRUMBS.findIndex((c) => c.key === screen);
   return (
     <header className="sticky top-0 z-40 border-b border-line/70 bg-paper/85 backdrop-blur">
@@ -46,6 +59,28 @@ export function TopBar({ screen, onHome }: { screen: Screen; onHome: () => void 
             </div>
           ))}
         </nav>
+
+        <div className="ml-auto flex items-center gap-2 md:ml-0">
+          {me?.role === "admin" && (
+            <button
+              onClick={onPortal}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm transition ${
+                screen === "portal" ? "bg-ink text-card" : "border border-line bg-card text-ink-2 hover:border-ink/40"
+              }`}
+            >
+              <LayoutDashboard className="h-4 w-4" /> Dev portal
+            </button>
+          )}
+          {me ? (
+            <button onClick={onSignOut} className="inline-flex items-center gap-1.5 px-2 py-1.5 text-sm text-muted hover:text-coral">
+              <LogOut className="h-4 w-4" /> Sign out
+            </button>
+          ) : (
+            <button onClick={onSignIn} className="inline-flex items-center gap-1.5 px-2 py-1.5 text-sm text-muted hover:text-ink">
+              <LogIn className="h-4 w-4" /> Sign in
+            </button>
+          )}
+        </div>
       </div>
     </header>
   );
