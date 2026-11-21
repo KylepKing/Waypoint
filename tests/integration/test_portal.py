@@ -1,0 +1,57 @@
+"""Dev portal data (decision 12, part 2): cities with their quality, and the leaderboard."""
+
+import json
+from typing import Any
+
+import httpx
+import psycopg
+import pyotp
+
+from tests.integration.test_auth import EMAIL, PASSWORD, client  # noqa: F401  (fixture)
+
+
+async def test_cities_and_leaderboard_for_an_admin_only(
+    client: tuple[httpx.AsyncClient, str],  # noqa: F811
+    database_url: str,
+) -> None:
+    http, secret = client
+    assert (await http.get("/admin/cities")).status_code == 401
+
+    with psycopg.connect(database_url, autocommit=True) as db:
+        city_id = db.execute(
+            "INSERT INTO cities (slug, name, country, timezone, currency, snapshot_date, kind)"
+            " VALUES ('portville', 'Portville', 'PT', 'Europe/Lisbon', 'EUR', '2031-01-01',"
+            " 'on_demand') RETURNING id"
+        ).fetchone()[0]  # type: ignore[index]
+        for _ in range(2):
+            db.execute(
+                "INSERT INTO trips (raw_request, status, outcome, city_id)"
+                " VALUES ('a trip', 'done', 'planned', %s)",
+                (city_id,),
+            )
+        missed: Any = db.execute(
+            "INSERT INTO trips (raw_request, status, outcome) VALUES ('Atlantis', 'done',"
+            " 'unsupported_city') RETURNING id"
+        ).fetchone()
+        db.execute(
+            "INSERT INTO trip_events (trip_id, seq, event_type, payload)"
+            " VALUES (%s, 1, 'parsed', %s)",
+            (missed[0], json.dumps({"detail": json.dumps({"city": "Atlantis"})})),
+        )
+    try:
+        code = pyotp.TOTP(secret).now()
+        await http.post("/auth/login", json={"email": EMAIL, "password": PASSWORD, "code": code})
+
+        cities = {c["slug"]: c for c in (await http.get("/admin/cities")).json()}
+        assert cities["portville"]["trips_planned"] == 2
+        assert cities["portville"]["walking_routes"] is False
+
+        board = (await http.get("/admin/leaderboard", params={"period": "7d"})).json()
+        assert board["leaders"][0] == {
+            "slug": "portville", "name": "Portville", "country": "PT", "trips": 2
+        }  # fmt: skip
+        assert [(u["city"], u["requests"]) for u in board["unmet"]] == [("Atlantis", 1)]
+    finally:
+        with psycopg.connect(database_url, autocommit=True) as db:
+            db.execute("DELETE FROM trips")
+            db.execute("DELETE FROM cities WHERE slug = 'portville'")

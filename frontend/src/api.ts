@@ -166,3 +166,39 @@ function csrfToken(): string {
   const match = document.cookie.match(/(?:^|;\s*)waypoint_csrf=([^;]+)/);
   return match ? decodeURIComponent(match[1]) : "";
 }
+
+export interface CityStat {
+  slug: string;
+  name: string;
+  country: string; // ISO 3166-1 alpha-2
+  kind: "curated" | "on_demand";
+  snapshot_date: string;
+  walking_routes: boolean;
+  places: number;
+  with_hours: number;
+  with_wikivoyage: number;
+  embedded: number;
+  trips_planned: number;
+  last_planned_at: string | null;
+}
+
+export type Period = "7d" | "30d" | "all";
+
+export interface Leaderboard {
+  period: Period;
+  trips_planned: number;
+  leaders: { slug: string; name: string; country: string; trips: number }[];
+  unmet: { city: string; requests: number; latest: string }[];
+}
+
+export async function getCities(): Promise<CityStat[]> {
+  const response = await fetch("/api/admin/cities");
+  if (!response.ok) throw new ApiError(response.status, await errorText(response));
+  return (await response.json()) as CityStat[];
+}
+
+export async function getLeaderboard(period: Period): Promise<Leaderboard> {
+  const response = await fetch(`/api/admin/leaderboard?period=${period}`);
+  if (!response.ok) throw new ApiError(response.status, await errorText(response));
+  return (await response.json()) as Leaderboard;
+}
