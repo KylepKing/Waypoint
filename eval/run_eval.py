@@ -4,9 +4,9 @@
     python -m eval.run_eval --arms baseline,replay:eval/runs/mine --difficulty hard
 
 Each run writes eval/results/<timestamp>/: results.jsonl (one line per arm and case, with every
-violation), summary.json, and summary.md (the comparison table). A case passes when the arm's
-answer is right: for a feasible request, a plan with zero violations; for one marked
-expect_feasible: false, declaring it infeasible.
+violation), summary.json, summary.md (the comparison table) and report.html (its charts, from
+eval/report.py). A case passes when the arm's answer is right: for a feasible request, a plan
+with zero violations; for one marked expect_feasible: false, declaring it infeasible.
 
 LLM arms cost money: --max-cost-usd (default $5) stops the run once the spend reaches it.
 """
@@ -26,6 +26,7 @@ from eval.arms import Arm, ArmOutput, NotBuilt, arm_named
 from eval.checker import KINDS, Report, check
 from eval.dataset import EvalCase, load
 from eval.reference import Reference
+from eval.report import write_report
 
 RESULTS = Path(__file__).resolve().parent / "results"
 
@@ -163,6 +164,7 @@ def write(summaries: list[ArmSummary], out_dir: Path) -> Path:
     data = [s.as_json() for s in summaries]
     (out_dir / "summary.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
     (out_dir / "summary.md").write_text(markdown_table(data), encoding="utf-8")
+    write_report(out_dir)  # report.html: the charts
     return out_dir
 
 
