@@ -46,7 +46,7 @@ CITIES = {
         boundary_name="Orleans Parish",
         boundary_admin_level="6",
         holiday_subdivision="LA",  # includes Mardi Gras
-        extract_url="https://download.geofabrik.de/north-america/us/louisiana-latest.osm.pbf",
+        extract_url="https://download.geofabrik.de/north-america/us/louisiana/louisiana-latest.osm.pbf",
     ),
     "charleston": CityDefinition(
         slug="charleston",
@@ -59,7 +59,7 @@ CITIES = {
         boundary_name="Charleston",
         boundary_admin_level="8",
         holiday_subdivision="SC",
-        extract_url="https://download.geofabrik.de/north-america/us/south-carolina-latest.osm.pbf",
+        extract_url="https://download.geofabrik.de/north-america/us/south-carolina/south-carolina-latest.osm.pbf",
         wikivoyage_page="Charleston (South Carolina)",
     ),
 }
