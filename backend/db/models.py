@@ -349,6 +349,17 @@ class ExchangeRate(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class MapUsage(Base):
+    """Not in the spec: map tile requests to a paid-per-request provider per calendar month (UTC),
+    as browsers report them, for an internal cap below the free allowance (backend/api/map.py)."""
+
+    __tablename__ = "map_usage"
+
+    provider: Mapped[str] = mapped_column(Text, primary_key=True)
+    month: Mapped[date] = mapped_column(Date, primary_key=True)  # its first day
+    requests: Mapped[int] = mapped_column(BigInteger, server_default="0")
+
+
 class TripConstraints(Base):
     __tablename__ = "trip_constraints"
     __table_args__ = (

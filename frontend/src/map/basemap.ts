@@ -13,12 +13,35 @@ import type { StyleSpecification } from "maplibre-gl";
 const DEFAULT_TILES = ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"];
 const DEFAULT_ATTRIBUTION = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
 
+function styleUrl(): string | undefined {
+  return (import.meta.env.VITE_MAP_STYLE_URL as string | undefined)?.trim() || undefined;
+}
+
+function tileUrls(): string[] {
+  const configured = import.meta.env.VITE_MAP_TILE_URL as string | undefined;
+  return (configured ?? "").split(",").map((u) => u.trim()).filter(Boolean);
+}
+
+/** The URL the configured basemap is fetched from first: its style, or a tile template. */
+export function basemapUrl(): string {
+  return styleUrl() ?? tileUrls()[0] ?? DEFAULT_TILES[0];
+}
+
+/** No basemap: the paper background alone, for when the month's tile allowance is used up. The
+ * trip's own layers (pins, route, ring) still draw on it. */
+export function blankStyle(): StyleSpecification {
+  return {
+    version: 8,
+    sources: {},
+    layers: [{ id: "paper", type: "background", paint: { "background-color": "#ECE4D3" } }],
+  };
+}
+
 /** A style URL for a vector basemap, or a raster style built from tile URLs. */
 export function basemapStyle(): StyleSpecification | string {
-  const styleUrl = (import.meta.env.VITE_MAP_STYLE_URL as string | undefined)?.trim();
-  if (styleUrl) return styleUrl;
-  const configured = import.meta.env.VITE_MAP_TILE_URL as string | undefined;
-  const tiles = (configured ?? "").split(",").map((u) => u.trim()).filter(Boolean);
+  const url = styleUrl();
+  if (url) return url;
+  const tiles = tileUrls();
   return {
     version: 8,
     sources: {

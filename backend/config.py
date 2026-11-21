@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     # A URL or email added to the User-Agent of on-demand builds. Nominatim and Wikimedia ask
     # clients to give one, and Wikimedia rate-limits anonymous clients harder. Empty: none.
     api_contact: str = ""
+    # Map tiles from CARTO are free up to 1M requests a month (commercial use); maps stop using its
+    # basemap once browsers have reported this many in the calendar month (backend/api/map.py).
+    map_tile_monthly_limit: int = Field(default=980_000, ge=0)
     # Public Overpass servers, tried in order when one is busy
     # (https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances).
     overpass_urls: list[str] = [

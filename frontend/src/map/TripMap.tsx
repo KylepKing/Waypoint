@@ -4,7 +4,8 @@ import maplibregl, { type GeoJSONSource } from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
 
 import type { Day } from "../api";
-import { basemapStyle } from "./basemap";
+import { basemapStyle, basemapUrl, blankStyle } from "./basemap";
+import { cartoAllowed, countRequest, flush, isMetered } from "./usage";
 
 const BASE_WALK_KM = 0.8; // about ten minutes on foot: the ring drawn around the hotel
 
@@ -22,12 +23,35 @@ export function TripMap({ day, hot, onHot }: Props) {
   const markers = useRef<maplibregl.Marker[]>([]);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  // The basemap, once we know whether CARTO's monthly allowance has room (backend/api/map.py).
+  const [style, setStyle] = useState<maplibregl.StyleSpecification | string | null>(null);
+  const [paused, setPaused] = useState(false);
 
   useEffect(() => {
-    if (!container.current) return;
+    if (!isMetered(basemapUrl())) {
+      setStyle(basemapStyle());
+      return;
+    }
+    let live = true;
+    void cartoAllowed().then((allowed) => {
+      if (!live) return;
+      setPaused(!allowed);
+      setStyle(allowed ? basemapStyle() : blankStyle());
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!container.current || style === null) return;
     const m = new maplibregl.Map({
       container: container.current,
-      style: basemapStyle(),
+      style,
+      transformRequest: (url) => {
+        countRequest(url); // only counts; the request goes out unchanged
+        return { url };
+      },
       center: [day.hotel?.lon ?? 0, day.hotel?.lat ?? 0],
       zoom: 13,
       attributionControl: { compact: true },
@@ -61,9 +85,12 @@ export function TripMap({ day, hot, onHot }: Props) {
     });
     m.on("error", () => setFailed((f) => f || !m.loaded()));
     map.current = m;
-    return () => m.remove();
-    // Made once; the day is drawn by the effect below.
-  }, []);
+    return () => {
+      m.remove();
+      flush();
+    };
+    // Made once its style is known; the day is drawn by the effect below.
+  }, [style]);
 
   useEffect(() => {
     const m = map.current;
@@ -129,6 +156,11 @@ export function TripMap({ day, hot, onHot }: Props) {
         <span className="h-3 w-3 rounded-full border-2 border-dashed border-coral bg-coral/15" />
         ten-minute walk from your base
       </div>
+      {paused && (
+        <div className="pointer-events-none absolute bottom-3 left-3 rounded-full bg-card/90 px-2.5 py-1 text-[11px] text-muted shadow">
+          Street map paused for the rest of the month
+        </div>
+      )}
       {failed && (
         <div className="absolute inset-0 grid place-items-center bg-paper/80 text-sm text-muted">
           The map couldn't load.

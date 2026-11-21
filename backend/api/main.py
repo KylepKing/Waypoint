@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, Response, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api import trips
+from backend.api import map, trips
 from backend.api.schemas import HealthResponse
 from backend.config import get_settings
 from backend.db.session import get_engine, get_session, schema_revision
@@ -30,6 +30,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Waypoint", lifespan=lifespan)
 app.include_router(trips.router)
+app.include_router(map.router)
 
 
 @app.get("/health", response_model=HealthResponse)
