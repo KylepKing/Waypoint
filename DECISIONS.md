@@ -22,6 +22,7 @@ questions the same day.
 | 9 | Currency | Prices in the destination's currency, plus the equivalent in the user's home currency, detected from their region |
 | 10 | Multi-city trips | **Proposed, questions answered:** a trip is an ordered list of legs (city, dates, hotel each), up to 5 legs and 21 nights, with estimated ground and air transfers (durations and prices). A country or region request gets a quick broad plan first (cities, nights, transfers, rough budget per leg, led by web research), then a "Build full itinerary" step that builds and plans each city |
 | 11 | Learning catalogue | **Proposed:** research a trip pays for (verified hours, closures, looked-up hours, descriptions) is saved with provenance and an expiry, so travelers build the catalogue and later trips are faster and cheaper |
+| 12 | Dev portal | **Proposed:** an admin-only portal behind sign-in: cities by country with their data quality, a leaderboard of the most-planned cities, batch builds of up to 10 cities in parallel with live progress, and costs by week, month and year with live key balances |
 
 ---
 
@@ -538,6 +539,131 @@ complete and cheaper.
   promoted later.
 - Don't discard validated findings: `verifications` is the raw material for this decision.
 - New research steps (8b.3, 8b.4) save their results under their own source, never only in memory.
+
+---
+
+## 12. Dev portal — cities, builds and costs, for the owner (PROPOSED)
+
+Proposed 2026-11-21 (user). Nothing here is built yet. The owner wants an admin area inside Waypoint:
+sign in, open a "Dev portal" tab, and from there see every city the database has, see which cities
+travelers plan most, start batch builds of new cities, and see what the project is spending.
+
+### Access: accounts, sign-in and an admin role
+
+Waypoint has no accounts today: anyone who can reach the API can plan a trip. The portal needs them.
+
+- **Accounts.** A `users` table (email, password hash, role, created and last-sign-in times) and a
+  `sessions` table (a hash of the session token, the user, expiry). Passwords are stored only as a
+  slow one-way hash (Argon2id); no plaintext password is ever written to code, the repository, logs
+  or the database.
+- **Sign-in.** `POST /auth/login` checks the password and sets the session in an HTTP-only,
+  SameSite cookie (Secure once served over HTTPS); `POST /auth/logout` ends it. Failed sign-ins are
+  rate-limited per email and per address.
+- **The admin role.** The first admin is created by a command the owner runs on the machine:
+  `python -m backend.admin create-user --email <email> --admin`. It asks for the password without
+  showing it, so the password never passes through a chat, a file or shell history. The owner's
+  email is entered there, not committed.
+- **Enforced on the server.** Every `/admin/*` route checks the session and the role. The frontend
+  shows a "Dev portal" tab only to admins, but hiding the tab is convenience, not security.
+- **Before hosting** (it runs locally for now): HTTPS, CSRF protection on cookie-authenticated
+  writes, and a second sign-in factor for admins.
+
+### What the portal shows
+
+1. **Cities, by country.** Every city in the database, grouped by country, curated and on-demand
+   ("semi-curated") alike: its kind, snapshot date, number of places, share with opening hours,
+   share with Wikivoyage descriptions, whether it has a walking graph, when it was built, and how
+   many trips have been planned there. Actions: rebuild a city from fresh data, and promote an
+   on-demand city to curated.
+2. **Popularity leaderboard.** The most-planned cities, ranked by trips planned in the last 7 days,
+   30 days and all time, with a chart. Beside it, the cities travelers asked for that Waypoint
+   couldn't plan well (unsupported, failed builds, basic mode): the demand signal decision 11 uses
+   to pick cities to promote.
+3. **Build jobs.**
+   - A searchable list of the world's cities: type a name, filter by country with toggles, select.
+   - Up to **10 cities per job**. "Queue build" starts one job whose cities build **in parallel**.
+   - Each city shows the same stages `scripts/add_city.sh` prints, live: download, places and opening
+     hours, scores, descriptions, embeddings, walking graph, router. Then the same summary (places,
+     share with hours, descriptions, embeddings).
+   - A job history with each city's log, and the reason and a retry button when one fails.
+   - Per job: curated (with a walking graph) or on-demand (faster, estimated walking times), and
+     whether the model rewrites descriptions (it costs a little).
+4. **Costs.**
+   - Spend this week, this month and this year, by service and by purpose (trips, live checks,
+     evaluation runs, builds).
+   - **Live balances where a service exposes them:** OpenRouter's key endpoint gives usage and the
+     remaining limit. Tavily: **[VERIFY]** whether its API reports usage or credits; if not, our own
+     count of calls times its price, labeled as an estimate.
+   - The CARTO map counter against its 980,000 monthly cap (`map_usage`).
+   - The free services, listed so nothing paid is missed (Nominatim, Overpass, Geofabrik,
+     Wikivoyage, ExchangeRate-API).
+   - Optional alerts when a month's spend passes a set amount.
+5. **Also worth having** (suggested):
+   - **Health:** the database, the job queue, each region's walking router, the circuit breakers,
+     whether Overpass answers.
+   - **Recent trips:** request, city, mode, fallbacks, cost and time, to debug a bad plan.
+   - **Evaluation runs,** with links to their `report.html`.
+   - **Disk:** how much the downloaded extracts and walking graphs take.
+
+### Data that changes
+
+- **City definitions become data, not code.** Today a curated city needs an entry in
+  `backend/pipeline/cities.py`, which needs a pull request. A `city_sources` table (name, country,
+  timezone, the OSM boundary, the Geofabrik extract and URL, holiday subdivision, Wikivoyage article)
+  replaces those entries, and the CLI and the portal both read it, so adding a city never needs a
+  pull request. The boundary is stored as an **OSM relation id** found through Nominatim, not a name
+  and admin level: matching by name is what failed for Charleston.
+- **A city catalog to search.** GeoNames `cities15000` (every city over 15,000 people, CC BY 4.0,
+  credited in `CREDITS.md`) loaded into `city_catalog`: name, country, region, coordinates,
+  population, Wikidata id. Geofabrik's region index maps a city's location to the smallest extract
+  that holds it, so the download address is found, not typed.
+- **Builds are recorded.** `build_jobs` (who, when, options, status), `build_job_cities` (each
+  city's status, current stage, error, counts) and `build_events` (each stage as it happens, streamed
+  to the portal the same way trip progress is).
+- **One spend ledger.** Every paid call is recorded with its service, cost and purpose. Trips
+  already record their model calls (`llm_calls`); evaluation runs and builds don't yet, and Tavily
+  calls aren't counted at all.
+
+### How builds run, and what they save
+
+- **A builder worker** with its own job queue runs the `add_city` steps in Python (download, places
+  and hours, scores, descriptions, embeddings are Python already), up to 10 cities at once.
+- **The walking graph and router** need the OSRM image and Docker. Two ways: give the builder access
+  to Docker (simple, local only: anything with that access controls the machine's containers), or a
+  small OSRM builder service that only builds graphs and starts routers. The first is fine while
+  Waypoint runs on one machine; the second before hosting.
+- **Parallel, but polite and within the machine's limits.** Two cities in one Geofabrik region share
+  one download and one graph. Walking-graph builds use a lot of memory, so only a couple run at once
+  even when 10 cities are queued. On-demand builds keep to the public services' usage policies.
+- **Saved as it goes.** Each city is written to the database when it finishes, in its own
+  transaction, so one failure never undoes another city. No pull request is involved: city data is
+  data. Note that the database and the downloaded files live on the machine running Waypoint (the
+  `pgdata` Docker volume and `data/`), with no backup until it's hosted.
+
+### Costs and limits
+
+- A curated build costs mostly the optional description rewrite (New Orleans: $0.12; large cities a
+  few times that). Downloads, loading, embeddings and graphs are free.
+- Disk: an extract plus its walking graph (Louisiana: about 150 MB plus 730 MB).
+- Very large regions (California, Japan) need Geofabrik's sub-extracts.
+
+### Order
+
+1. Accounts, the admin role, the create-admin command, sign-in, and the portal tab (empty shell).
+2. Cities by country and the leaderboard: read-only, from tables that already exist.
+3. Costs: OpenRouter's live balance, the CARTO counter, and the spend ledger extended to evaluation
+   runs, builds and Tavily.
+4. City definitions as data, the GeoNames catalog, and the Geofabrik region lookup.
+5. Build jobs: the builder queue, the job tables, parallel builds, live progress, and the portal page.
+6. Health, recent trips and evaluation runs.
+
+### Open questions for the owner
+
+1. Does Waypoint stay on this one machine for now, or is hosting planned soon? It decides how the
+   builder reaches Docker and when the sign-in hardening is needed.
+2. Portal builds: curated by default, on-demand by default, or chosen per job?
+3. Rewritten descriptions: on or off by default for portal builds?
+4. Will anyone besides the owner get admin access?
 
 ---
 
