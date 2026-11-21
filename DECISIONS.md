@@ -696,7 +696,9 @@ So the portal is built for a hosted Waypoint from the start, not adapted later:
      estimates (on-demand).
    Once hosted, storage and build time have a price of their own; the projection adds them from the
    host's rates when those are known.
-3. Rewritten descriptions: on or off by default for portal builds?
+3. ~~Rewritten descriptions: on or off by default?~~ **Off by default** (owner, 2026-11-21): portal builds
+   keep Wikivoyage text as written, which is free; turning the rewrite on for a job shows its
+   projected cost first (above).
 4. Will anyone besides the owner get admin access?
 
 ---
