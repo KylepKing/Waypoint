@@ -680,7 +680,22 @@ So the portal is built for a hosted Waypoint from the start, not adapted later:
 ### Open questions for the owner
 
 1. ~~Does Waypoint stay on one machine, or is hosting planned soon?~~ Answered above: hosting soon.
-2. Portal builds: curated by default, on-demand by default, or chosen per job?
+2. ~~Portal builds: curated or on-demand by default?~~ **Curated by default, with a toggle per job
+   to on-demand, and the projected difference shown before the job is queued** (owner,
+   2026-11-21). For the selected cities, side by side:
+   - **Money:** on-demand builds call no model, so $0. Curated builds are $0 too unless rewritten
+     descriptions are on; then the estimate is each city's number of Wikivoyage listings (read from
+     the dump before the job starts) times the measured cost per listing (New Orleans: $0.12 in
+     all). Shown per city and in total, against this month's spend so far.
+   - **Time:** curated is slower (a full regional download plus a walking-graph build, minutes to
+     tens of minutes for a large region); on-demand is a few minutes per city on public servers.
+     Estimates come from past builds' recorded durations, by extract size.
+   - **Disk:** curated keeps the region's extract and walking graph (Louisiana: about 150 MB plus
+     730 MB; shared by every city in that region); on-demand keeps only the database rows.
+   - **What you get:** real walking times and a fixed snapshot (curated), against straight-line
+     estimates (on-demand).
+   Once hosted, storage and build time have a price of their own; the projection adds them from the
+   host's rates when those are known.
 3. Rewritten descriptions: on or off by default for portal builds?
 4. Will anyone besides the owner get admin access?
 
