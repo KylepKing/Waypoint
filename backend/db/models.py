@@ -17,6 +17,7 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -547,3 +548,45 @@ class SpendEntry(Base):
     purpose: Mapped[str] = mapped_column(Text)
     cost_usd: Mapped[float] = mapped_column(Numeric(12, 6, asdecimal=False))
     detail: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+
+
+# --- city entries and the catalog (decision 12, part 4) ------------------------------------------
+
+
+class CitySource(Base):
+    """Not in the spec: what the curated loaders need to build a city, as data instead of code
+    (backend/pipeline/cities.py keeps only the first built-in entries). `boundary_osm_id` is the
+    OSM relation of the boundary when known; else the boundary is matched by name and level."""
+
+    __tablename__ = "city_sources"
+
+    slug: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    country: Mapped[str] = mapped_column(Text)
+    timezone: Mapped[str] = mapped_column(Text)
+    extract: Mapped[str] = mapped_column(Text)
+    extract_url: Mapped[str] = mapped_column(Text)
+    boundary_osm_id: Mapped[int | None] = mapped_column(BigInteger)
+    boundary_name: Mapped[str] = mapped_column(Text)
+    boundary_admin_level: Mapped[str] = mapped_column(Text)
+    holiday_subdivision: Mapped[str | None] = mapped_column(Text)
+    wikivoyage_page: Mapped[str | None] = mapped_column(Text)
+    geonames_id: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CatalogCity(Base):
+    """Not in the spec: a city from GeoNames' cities15000 (CC BY 4.0), for the portal's search."""
+
+    __tablename__ = "city_catalog"
+
+    geonames_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    name: Mapped[str] = mapped_column(Text)
+    ascii_name: Mapped[str] = mapped_column(Text)
+    country: Mapped[str] = mapped_column(Text, index=True)
+    admin1: Mapped[str | None] = mapped_column(Text)  # GeoNames' first-level division code
+    region: Mapped[str | None] = mapped_column(Text)  # its name ("South Carolina")
+    lat: Mapped[float] = mapped_column(Float)
+    lon: Mapped[float] = mapped_column(Float)
+    population: Mapped[int] = mapped_column(BigInteger)
+    timezone: Mapped[str] = mapped_column(Text)

@@ -20,7 +20,6 @@ from typing import Any
 import psycopg
 
 from backend.db.session import sync_database_url
-from backend.pipeline.cities import CITIES
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +115,7 @@ def compute(conn: psycopg.Connection[Any], city_id: object) -> dict[str, int]:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("city", choices=sorted(CITIES))
+    parser.add_argument("city", help="a city slug (backend/pipeline/cities.py)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 

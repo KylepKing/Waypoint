@@ -90,14 +90,17 @@ docker compose run --rm worker python -m backend.pipeline.on_demand "Lisbon, Por
 ```
 
 **Curated cities** go through the full offline pipeline instead (real walking routes, model-written
-descriptions). New Orleans is the first. To add one, give it an entry in
-`backend/pipeline/cities.py` (its Geofabrik extract and URL, boundary, timezone, holidays), then run
-one command from the repository root of the checkout that holds `data/`:
+descriptions). New Orleans is the first. A city's entry (its Geofabrik extract, OSM boundary,
+timezone, holidays, Wikivoyage article) lives in the database, written from the world city
+catalog, so no code change is needed. Load the catalog once, define the city, then build it from
+the repository root of the checkout that holds `data/`:
 
 ```bash
-scripts/add_city.sh charleston --dry-run           # see every step first
-scripts/add_city.sh charleston                     # descriptions as written (free)
-scripts/add_city.sh charleston --llm-descriptions  # model-rewritten descriptions (~$0.10+)
+docker compose run --rm dev python -m backend.pipeline.city_catalog load          # once
+docker compose run --rm dev python -m backend.pipeline.city_sources define Savannah --country US
+scripts/add_city.sh savannah-us --dry-run           # see every step first
+scripts/add_city.sh savannah-us                     # descriptions as written (free)
+scripts/add_city.sh savannah-us --llm-descriptions  # model-rewritten descriptions (~$0.10+)
 ```
 
 It downloads the extract (logged in `data/raw/SNAPSHOT.md`), runs the four steps below, builds the

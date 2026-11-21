@@ -100,3 +100,34 @@ async def test_costs_add_up_recorded_spend_and_show_live_balances(
         with psycopg.connect(database_url, autocommit=True) as db:
             db.execute("DELETE FROM llm_calls")
             db.execute("DELETE FROM spend_log")
+
+
+async def test_the_catalog_finds_cities_by_name_and_country(
+    client: tuple[httpx.AsyncClient, str],  # noqa: F811
+    database_url: str,
+) -> None:
+    http, secret = client
+    with psycopg.connect(database_url, autocommit=True) as db:
+        db.execute("DELETE FROM city_catalog")
+        db.execute(
+            "INSERT INTO city_catalog (geonames_id, name, ascii_name, country, admin1, region,"
+            " lat, lon, population, timezone) VALUES"
+            " (1, 'Portland', 'Portland', 'US', 'OR', 'Oregon', 45.5, -122.7, 650000,"
+            "  'America/Los_Angeles'),"
+            " (2, 'Portland', 'Portland', 'US', 'ME', 'Maine', 43.7, -70.3, 68000,"
+            "  'America/New_York'),"
+            " (3, 'Porto', 'Porto', 'PT', '17', 'Porto', 41.1, -8.6, 250000, 'Europe/Lisbon')"
+        )
+    try:
+        code = pyotp.TOTP(secret).now()
+        await http.post("/auth/login", json={"email": EMAIL, "password": PASSWORD, "code": code})
+        hits = (await http.get("/admin/catalog", params={"q": "port"})).json()
+        assert [(h["name"], h["region"]) for h in hits] == [
+            ("Portland", "Oregon"), ("Porto", "Porto"), ("Portland", "Maine")
+        ]  # fmt: skip
+        us = (await http.get("/admin/catalog", params={"q": "port", "country": "us"})).json()
+        assert {h["country"] for h in us} == {"US"} and len(us) == 2
+        assert all(h["entry"] is None and h["loaded"] is False for h in hits)
+    finally:
+        with psycopg.connect(database_url, autocommit=True) as db:
+            db.execute("DELETE FROM city_catalog")

@@ -24,7 +24,7 @@ from backend import spend
 from backend.config import get_settings
 from backend.db.session import sync_database_url
 from backend.llm.gateway import BatchRequest, run_chat_requests
-from backend.pipeline.cities import CITIES
+from backend.pipeline.cities import city_definition
 from backend.pipeline.ingest_osm import RAW_DATA
 from backend.pipeline.wikivoyage import (
     Listing,
@@ -101,7 +101,7 @@ def osm_description(name: str, category: str, tags: Mapping[str, str], city: str
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("city", choices=sorted(CITIES))
+    parser.add_argument("city", help="a city slug (backend/pipeline/cities.py)")
     parser.add_argument("--refresh", action="store_true", help="re-describe matched places")
     parser.add_argument("--resume-batch", help="collect an already-submitted batch by id")
     parser.add_argument("--no-llm", action="store_true", help="store listing text as written")
@@ -110,7 +110,10 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    city = CITIES[args.city]
+    try:
+        city = city_definition(args.city)
+    except KeyError as exc:
+        raise SystemExit(exc.args[0]) from None
     listings = [
         listing
         for title, text in city_pages(RAW_DATA / DUMP, city.wikivoyage_page or city.name)
