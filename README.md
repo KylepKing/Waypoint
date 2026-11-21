@@ -90,8 +90,19 @@ docker compose run --rm worker python -m backend.pipeline.on_demand "Lisbon, Por
 ```
 
 **Curated cities** go through the full offline pipeline instead (real walking routes, model-written
-descriptions). New Orleans is the first. Raw downloads and their snapshot date are in
-`data/raw/SNAPSHOT.md`:
+descriptions). New Orleans is the first. To add one, give it an entry in
+`backend/pipeline/cities.py` (its Geofabrik extract and URL, boundary, timezone, holidays), then run
+one command from the repository root of the checkout that holds `data/`:
+
+```bash
+scripts/add_city.sh charleston --dry-run           # see every step first
+scripts/add_city.sh charleston                     # descriptions as written (free)
+scripts/add_city.sh charleston --llm-descriptions  # model-rewritten descriptions (~$0.10+)
+```
+
+It downloads the extract (logged in `data/raw/SNAPSHOT.md`), runs the four steps below, builds the
+walking graph and starts a router for its region (registered in `.env`), then prints a summary.
+The steps one at a time:
 
 ```bash
 docker compose run --rm worker python -m backend.pipeline.ingest_osm new-orleans --snapshot-date 2026-10-13
