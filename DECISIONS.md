@@ -628,10 +628,9 @@ Waypoint has no accounts today: anyone who can reach the API can plan a trip. Th
 
 - **A builder worker** with its own job queue runs the `add_city` steps in Python (download, places
   and hours, scores, descriptions, embeddings are Python already), up to 10 cities at once.
-- **The walking graph and router** need the OSRM image and Docker. Two ways: give the builder access
-  to Docker (simple, local only: anything with that access controls the machine's containers), or a
-  small OSRM builder service that only builds graphs and starts routers. The first is fine while
-  Waypoint runs on one machine; the second before hosting.
+- **The walking graph and router** need the OSRM image. A small OSRM builder service builds graphs
+  and starts routers, behind an internal-only API; the builder worker asks it and never touches
+  Docker (hosting is coming soon, see below).
 - **Parallel, but polite and within the machine's limits.** Two cities in one Geofabrik region share
   one download and one graph. Walking-graph builds use a lot of memory, so only a couple run at once
   even when 10 cities are queued. On-demand builds keep to the public services' usage policies.
@@ -657,10 +656,30 @@ Waypoint has no accounts today: anyone who can reach the API can plan a trip. Th
 5. Build jobs: the builder queue, the job tables, parallel builds, live progress, and the portal page.
 6. Health, recent trips and evaluation runs.
 
+### Hosting is coming soon (owner, 2026-11-21)
+
+So the portal is built for a hosted Waypoint from the start, not adapted later:
+
+- **No Docker access for the builder.** Walking graphs are built and routers started by a separate
+  OSRM builder service that does only that, behind an internal-only API. The local-only shortcut
+  (giving the builder the Docker socket) is dropped.
+- **Sign-in hardened in part 1, not later:** HTTPS only (Secure cookies, HSTS), CSRF protection on
+  every cookie-authenticated write, a second factor (authenticator app) for admins, and an audit log
+  of admin actions (who built, rebuilt or promoted what, and when).
+- **Storage that survives a server:** a hosted Postgres with backups instead of the local `pgdata`
+  volume, and extracts and walking graphs on persistent storage (a volume or object storage), not a
+  laptop folder. Builds write there.
+- **Secrets** (API keys, the session signing key) come from the host's secret store, never from a
+  committed file.
+- **Public services at scale:** builds keep to Nominatim's and Overpass's policies, which suit a few
+  builds, not many; a self-hosted Overpass (or curated builds from Geofabrik extracts only) is the
+  path if portal builds become frequent.
+- **Map tiles:** the launch provider decision (decision 7) is due before going public; CARTO's free
+  tier and its 980,000 cap carry over until then.
+
 ### Open questions for the owner
 
-1. Does Waypoint stay on this one machine for now, or is hosting planned soon? It decides how the
-   builder reaches Docker and when the sign-in hardening is needed.
+1. ~~Does Waypoint stay on one machine, or is hosting planned soon?~~ Answered above: hosting soon.
 2. Portal builds: curated by default, on-demand by default, or chosen per job?
 3. Rewritten descriptions: on or off by default for portal builds?
 4. Will anyone besides the owner get admin access?
