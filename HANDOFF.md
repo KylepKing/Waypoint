@@ -94,6 +94,7 @@ docker compose run --rm dev python -m eval.fallback_rate     # fallback rate by 
 docker compose run --rm dev python -m eval.run_eval --arms replay:eval/runs/<dir>      # free
 docker compose run --rm dev python -m eval.run_eval --arms waypoint --limit 1 --max-cost-usd 1
 docker compose run --rm dev python -m eval.run_eval --arms baseline --limit 3 --max-cost-usd 1
+docker compose run --rm dev python -m eval.report eval/results/<run>   # charts: report.html (each run writes one)
 
 # Rebuild a city's data (pipeline, in the worker container)
 docker compose run --rm worker python -m backend.pipeline.ingest_osm new-orleans --snapshot-date 2026-10-13
