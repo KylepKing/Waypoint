@@ -1,33 +1,97 @@
 # Waypoint
 
-Agentic travel planner. The full design is in `Waypoint — technical specification and build plan.md`;
-locked decisions are in `DECISIONS.md`; setup status is in `SETUP-CHECKLIST.md`.
+An agentic travel planner. Describe a trip in plain words ("three days in Lisbon for two, under
+€900, fado and seafood") and Waypoint plans it day by day: every stop open when you arrive, walks
+timed, the total under your budget, and an honest label on anything it couldn't check.
+
+A language model understands the request, searches for places with tools and explains the plan;
+constraint solvers do the scheduling. Neither does the other's job. Any city works: one Waypoint
+hasn't mapped yet is built from OpenStreetMap during the request.
+
+- Design: `Waypoint — technical specification and build plan.md`
+- Decisions: `DECISIONS.md` (locked choices and their reasons)
+- State of the build, and how to pick it up: `HANDOFF.md`
+- Data sources and licences: `CREDITS.md`
+- Demo walkthrough: `docs/demo-script.md`
+
+## How a plan gets made
+
+```
+request ─► parse (model) ─► find the city (built on demand if new)
+        ─► agent loop: search places by meaning + location (pgvector, PostGIS)
+        ─► live checks: hours and closures on the web, corroborated before they change anything
+        ─► solve: stay area, daily routes, opening hours, budget (OR-Tools)
+        ─► explain (model) ─► itinerary, streamed to the browser stage by stage
+```
+
+When something fails, the plan degrades instead of failing, and says so: walking times estimated
+from distance if routing is down, stops flagged when they couldn't be checked, a basic itinerary
+with an apology if the full pipeline can't finish.
 
 ## Quickstart
 
-Needs Docker Desktop and [uv](https://docs.astral.sh/uv/).
+Needs Docker Desktop, Node 20+ with pnpm (for the frontend), and an OpenRouter API key.
 
 ```bash
-cp .env.example .env        # then fill in OPENROUTER_API_KEY
-docker compose up -d --build
-curl http://localhost:8000/health
+cp .env.example .env              # fill in OPENROUTER_API_KEY; TAVILY_API_KEY for live checks
+docker compose up -d --build      # db, migrations, API on localhost:8000
+curl http://127.0.0.1:8000/health
 ```
 
-`/health` returns `200 {"status":"ok","database":"ok","schema_revision":"0001"}` once the database is
+`/health` returns `200 {"status":"ok","database":"ok","schema_revision":"..."}` once the database is
 up and migrated, and `503` otherwise.
 
-`docker compose up` starts three services:
+To plan trips you also need the worker (it runs the planner), and for a curated city its walking
+graph (see "Walking times"):
+
+```bash
+docker compose --profile routing up -d --build worker osrm
+```
+
+Then the frontend:
+
+```bash
+pnpm --dir frontend install
+pnpm --dir frontend dev           # http://localhost:5173 (it forwards /api to the API)
+```
 
 | Service | What it does |
 |---|---|
-| `db` | Postgres 16 with pgvector and PostGIS. Data lives in the `pgdata` volume, so `docker compose down` keeps it (`down -v` wipes it). Reachable from the host on **localhost:5433**. |
-| `migrate` | Runs `alembic upgrade head` once, then exits. The api waits for it to succeed. |
-| `api` | FastAPI on **localhost:8000**. |
+| `db` | Postgres 16 with pgvector and PostGIS. Data lives in the `pgdata` volume (`down -v` wipes it). On the host at **localhost:5433**. |
+| `migrate` | Runs `alembic upgrade head` once, then exits. The API waits for it. |
+| `api` | FastAPI on **localhost:8000**: `POST /trips`, `GET /trips/{id}`, `GET /trips/{id}/events` (server-sent events), `/map/*`. |
+| `worker` | Plans queued trips (Procrastinate jobs). |
+| `osrm` | Walking routes for curated cities (`routing` profile). |
 
-## Loading a city
+**Costs.** Each trip spends real money on model calls, capped per trip (`LLM_TRIP_BUDGET_USD`): about
+$0.10–0.15 for a city already loaded, more with live checks (about $0.30 in testing) or when a new
+city is built. Live checks also use Tavily searches.
 
-The pipeline runs in the `worker` container, which mounts `data/` read-only. The raw downloads and
-their snapshot date are recorded in `data/raw/SNAPSHOT.md`.
+### Frontend settings
+
+`frontend/.env` (git-ignored; see `frontend/.env.example`):
+
+- `VITE_MAP_STYLE_URL`: a vector map style, e.g. CARTO Voyager with a free key from
+  <https://carto.com/basemaps/apikey>. Without it, OpenStreetMap's own tiles are used, which is
+  fine for development only.
+- The API caps CARTO requests at `MAP_TILE_MONTHLY_LIMIT` (980,000 of the 1M free each month):
+  browsers report what they fetch, and maps drop the basemap once the month is used up.
+
+## Cities
+
+**Any city, on demand.** A trip naming a city Waypoint doesn't have builds it during the request:
+Nominatim finds it, Overpass returns its places and streets, the curated loader parses opening hours,
+Wikivoyage supplies descriptions, and everything is saved so the next trip there is fast. A build
+takes a few minutes on public OpenStreetMap servers. Walking times in such a city are straight-line
+estimates, labeled as such. To build one ahead of a trip:
+
+```bash
+docker compose run --rm worker python -m backend.pipeline.on_demand "Lisbon, Portugal"
+```
+
+**Curated cities** go through the full offline pipeline instead (real walking routes, model-written
+descriptions). New Orleans is the first. Raw downloads and their snapshot date are in
+`data/raw/SNAPSHOT.md`:
 
 ```bash
 docker compose run --rm worker python -m backend.pipeline.ingest_osm new-orleans --snapshot-date 2026-10-13
@@ -40,78 +104,65 @@ Run them in this order; each is safe to re-run. Cities are defined in `backend/p
 
 | Step | What it does | Time |
 |---|---|---|
-| `ingest_osm` | Places, opening hours and aspect features inside the city's OSM boundary (Orleans Parish). Prints how many places have usable hours. | ~90 s |
+| `ingest_osm` | Places, opening hours and aspect features inside the city's boundary. | ~90 s |
 | `aspects` | Walkability, noise and value scores, in SQL. | seconds |
-| `ingest_wikivoyage` | Matches Wikivoyage listings to places and rewrites them into short descriptions with the cheap model through OpenRouter: the Batch API (half price) when the model has one, direct requests otherwise. Haiku 4.5 has none; New Orleans cost $0.12. Other places get a description built from their OSM tags. `--dry-run` previews matches; places already described aren't re-sent unless `--refresh`. | ~1 min direct; batches take minutes |
-| `embed` | Embeds every place with the local `bge-base` model. Downloads the model (~440MB) on first run into the `hf-cache` volume. | ~1 min |
-
-If `ingest_wikivoyage` is interrupted after submitting, rerun it with `--resume-batch <id>` (the id is
-logged) to collect the results instead of paying again.
+| `ingest_wikivoyage` | Matches Wikivoyage listings to places and rewrites them with the cheap model (New Orleans cost $0.12). `--dry-run` previews; `--resume-batch <id>` collects an interrupted batch instead of paying again. | ~1 min |
+| `embed` | Embeds every place with the local `bge-base` model (downloaded once, ~440 MB). | ~1 min |
 
 ### Walking times (OSRM)
 
-Build the walking graph once per extract (a few minutes, ~730MB in `data/osrm/`), then start the
-router. It is behind the `routing` profile so a plain `docker compose up` doesn't need the graph.
+Build the walking graph once per extract (a few minutes, ~730 MB in `data/osrm/`), then start it:
 
 ```bash
 docker compose run --rm osrm-prepare louisiana-latest
 docker compose --profile routing up -d osrm
 ```
 
-`backend/pipeline/matrix.py` fills `travel_times` for a set of places and skips sets already stored.
-Later phases call it per request; to try it by hand:
+## Planning from the command line
 
 ```bash
-docker compose run --rm worker python -m backend.pipeline.matrix new-orleans --category attraction --limit 40
-```
-
-## Planning a trip
-
-`backend/harness/` turns a plain-English request into an itinerary: the model parses it into
-structured constraints, an agent searches for places with tools, the solver plans the days, and the
-model writes a short explanation. Needs the database, a loaded city and OSRM running.
-
-```bash
-docker compose --profile routing up -d osrm
 docker compose run --rm dev python -m backend.harness.run "Two nights in New Orleans from Nov 12 for two, live jazz and Creole food, about $900"
 ```
 
-It prints the plan, each stage, and every model call with its tokens and cost. A trip stops spending
-at `--max-cost-usd` ($1 by default); a typical two-night trip is about six calls and $0.10-0.15.
-Prompts live in `backend/harness/prompts/`, one versioned file each.
+Prints the plan, each stage, and every model call with its tokens and cost; `--max-cost-usd` ($1 by
+default) stops it from spending more. Prompts live in `backend/harness/prompts/`, one versioned file
+each.
 
 ## Evaluation
 
-`eval/` scores itineraries from any planner against the database, so different planners can be
-compared on the same trip requests (spec: Evaluation harness).
+`eval/` scores itineraries from any planner against the database, so planners can be compared on
+the same requests.
 
-- **Dataset**: one JSON file per request in `eval/dataset/<city>/`, each with the text a person would
-  type, the structured constraints it implies, a difficulty (easy, medium, hard) and the data
-  snapshot it was written against. Any city works; `python -m eval.dataset validate` checks every case
-  against the database.
-- **Checker** (`eval/checker.py`): flags made-up places, visits outside opening hours, gaps shorter
-  than the real travel time, plans over budget, and plans that ignore the request (wrong dates,
-  outside the requested hours, a must-include missing). What the database can't settle is listed as
-  unverified, not passed.
-- **Runner** (`eval/run_eval.py`): runs arms over the dataset and writes
-  `eval/results/<timestamp>/` with per-case results and a summary table.
-
-```bash
-docker compose --profile routing up -d osrm   # the checker fetches walking times it hasn't cached
-docker compose run --rm dev python -m eval.run_eval --arms baseline --limit 3
-docker compose run --rm dev python -m eval.run_eval --arms replay:eval/runs/mine
-```
+- **Dataset**: one JSON file per request in `eval/dataset/<city>/` (30 for New Orleans): the text a
+  person would type, the constraints it implies, a difficulty and a snapshot date.
+  `python -m eval.dataset validate` checks every case against the database.
+- **Checker** (`eval/checker.py`): flags made-up places, visits while closed, too little time to
+  walk between stops, plans over budget, and plans that ignore the request. What the database can't
+  settle is listed as unverified, never passed.
+- **Arms**:
 
 | Arm | What it is |
 |---|---|
-| `baseline` | One LLM call with the request and no tools. **Costs money** (the primary model); `--max-cost-usd` caps a run, $5 by default. |
-| `baseline_rag` | LLM with retrieval, no solver. Arrives with Phase 5. |
-| `waypoint` | The full pipeline. Arrives with Phases 5-7. |
-| `replay:<dir>` | Plans saved as `<dir>/<case id>.json` (a plan, or `{"infeasible": "why"}`), from any source. Free. |
+| `baseline` | One model call with the request and no tools. |
+| `baseline_rag` | Waypoint's retrieval, then one model call with the places and their hours; no solver. |
+| `waypoint` | The full pipeline, as the worker runs it. |
+| `replay:<dir>` | Plans saved as `<dir>/<case id>.json` from any source. Free. |
 
-**Search quality** is measured separately, against hand-labeled answers per city in
-`eval/relevance/<city>.json` (each query graded: 2 = clearly right, 1 = reasonable). It reports
-precision@5, nDCG@10, recall@15 and how often one name (a chain's branches) repeats in the top 10:
+Model arms **cost money**. Run under a container name, so a run can really be stopped (stopping the
+client alone can leave it running):
+
+```bash
+docker compose --profile routing up -d osrm
+docker compose run --rm --name waypoint-eval dev python -m eval.run_eval --arms baseline,baseline_rag,waypoint --limit 3 --max-cost-usd 1
+docker stop waypoint-eval
+```
+
+Each run writes `eval/results/<timestamp>/`: `results.jsonl` (one line per case, written as it
+finishes), `summary.json`, `summary.md` and `report.html` (charts). It stops at `--max-cost-usd`
+($5) or `--max-minutes` (30); `--case-seconds` (180) is the full pipeline's budget per case.
+`python -m eval.report <run dir>` redoes an old run's charts.
+
+**Search quality** is measured separately against hand-labeled answers (`eval/relevance/<city>.json`):
 
 ```bash
 docker compose run --rm dev python -m eval.retrieval_eval
@@ -119,8 +170,8 @@ docker compose run --rm dev python -m eval.retrieval_eval
 
 ## Checks
 
-Lint, type-check and tests run in a `dev` container with the repo mounted, so they behave the same on
-every machine:
+Lint, types and tests run in the `dev` container, so they behave the same on every machine (and
+because Windows Smart App Control blocks Python's compiled tools on the host):
 
 ```bash
 docker compose run --rm dev ruff check .
@@ -128,32 +179,28 @@ docker compose run --rm dev ruff format --check .
 docker compose run --rm dev mypy
 docker compose run --rm dev lint-imports
 docker compose run --rm dev pytest
+pnpm --dir frontend build           # type-checks and builds the frontend
 ```
 
-The same four checks run as a git pre-commit hook (`.githooks/pre-commit`), in the `dev` container,
-so it needs Docker running but no Python on the host. Install it once per clone (every worktree
-shares it):
+CI runs all of them on every pull request. The first four also run as a git pre-commit hook in the
+`dev` container; install it once per clone:
 
 ```bash
 cp .githooks/pre-commit "$(git rev-parse --git-common-dir)/hooks/pre-commit"
 ```
 
-It only checks, never edits: if ruff or ruff format fails, fix with `docker compose run --rm dev
-ruff check --fix <files>` or `ruff format <files>`, stage and commit again.
-
-Why a container rather than `uv run` on the host: Windows Smart App Control blocks the compiled modules
-inside mypy and SQLAlchemy, and the console-script `.exe` shims uv creates in `.venv`. `uv sync` on the
-host is still useful for editor autocomplete.
-
 ## Migrations
-
-Run Alembic in the `dev` container, which has the repo mounted, so a generated revision file lands in
-`alembic/versions/` on your machine:
 
 ```bash
 docker compose run --rm dev alembic revision --autogenerate -m "describe the change"
 docker compose run --rm dev alembic upgrade head
 ```
 
-Autogenerate compares the database against `backend/db/models.py`. The `migrate` service bakes
+Autogenerate compares the database with `backend/db/models.py`. The `migrate` service bakes
 `alembic/` into its image, so `docker compose up --build` picks up new revisions.
+
+## Credits
+
+Map data © OpenStreetMap contributors (ODbL). Descriptions from Wikivoyage (CC BY-SA), linked to
+their pages. Exchange rates by ExchangeRate-API. Map tiles by CARTO. The full list, with licences
+and what each requires, is in `CREDITS.md`.

@@ -20,7 +20,7 @@ questions the same day.
 | 7 | Map tiles | CARTO for dev, behind `VITE_MAP_TILE_URL`; provider chosen at launch |
 | 8 | Uncovered cities | Built on demand from online sources, then planned by the same pipeline; walking times are straight-line estimates, labeled as such; paid lookups capped |
 | 9 | Currency | Prices in the destination's currency, plus the equivalent in the user's home currency, detected from their region |
-| 10 | Multi-city trips | **Proposed, questions answered:** a trip is an ordered list of legs (city, dates, hotel each), up to 5 legs and 21 nights, with estimated ground and air transfers (durations and prices) |
+| 10 | Multi-city trips | **Proposed, questions answered:** a trip is an ordered list of legs (city, dates, hotel each), up to 5 legs and 21 nights, with estimated ground and air transfers (durations and prices). A country or region request gets a quick broad plan first (cities, nights, transfers, rough budget per leg, led by web research), then a "Build full itinerary" step that builds and plans each city |
 | 11 | Learning catalogue | **Proposed:** research a trip pays for (verified hours, closures, looked-up hours, descriptions) is saved with provenance and an expiry, so travelers build the catalogue and later trips are faster and cheaper |
 
 ---
@@ -429,6 +429,63 @@ After decision 9 (currency) and Phase 8b (on-demand cities), since a multi-count
 
 With these answered, decision 10 is ready to settle when its work is scheduled (after decision 9
 and Phase 8b).
+
+### Country and region trips: a broad plan first, then the full itinerary (proposed 2026-11-21)
+
+The user wants to plan a trip to a country or region ("ten days in Japan, ¥400,000", "a week in
+the Scottish Highlands") without naming the cities. Today that fails: the request names no city,
+the geocoder finds a country, and Waypoint asks which city was meant. The proposal is two steps,
+each with its own button and wait:
+
+**1. The broad plan: where to go, quickly (about a minute, a few cents).**
+
+- **Parsing** recognizes a country or region instead of a city, keeping the dates, nights,
+  travelers, budget and interests as today.
+- **Research leads, not the catalogue.** The step leans on web search for recommendations: travel
+  guides, itinerary write-ups and Wikivoyage's own country and region pages ("Itineraries", "Cities",
+  "Other destinations"). Pages go through the Phase 8 isolated extractor, never straight into a
+  prompt, and the extractor returns facts: candidate cities, how long people stay, why they go, the
+  source URL. No city has to be loaded for this step, which is why it's fast.
+- **The model proposes a route** from those findings: an ordered list of legs within the limits
+  (up to 5 legs, 21 nights), the nights in each, the transfer between each pair (mode, estimated
+  duration and price, answer 2), and a rough budget per leg (answer 3). Each city carries its
+  reasons and the sources behind them, so the traveler can see why it's there.
+- **The traveler adjusts it** before anything expensive runs: drop or add a city, change nights,
+  reorder. The broad plan is stored with the trip (its legs are the `trip_legs` above, with no days
+  yet), so it can be reopened.
+- **Honest labels:** the broad plan is research and estimates. It says so, and it makes no claims
+  about opening hours or walking times, which only the full itinerary checks.
+
+**2. "Build full itinerary": the existing planner, per leg.**
+
+- For each leg, resolve its city (decision 8): reuse it if loaded, otherwise build it on demand.
+  Builds run as background jobs, in parallel where the public services allow, with progress per
+  city on the progress screen ("Kyoto: mapping the city…").
+- Then plan each leg with today's pipeline on that leg's dates and budget share, and join the legs
+  into one trip with the transfers on the changeover days (the layer-by-layer design above).
+- A city whose build fails falls back to basic mode for that leg only; the rest of the trip is
+  still fully planned, and the trip says which leg is basic.
+
+**Keep what it learns (decision 11).** The research behind broad plans is saved per country: which
+cities are recommended, for which interests, for how long, with sources and dates. This is the
+"internal list per country" answer 1 anticipates. Later broad plans for the same country start from
+it and only search for what's missing or stale, which makes them faster and cheaper.
+
+**Costs and limits.**
+
+- The broad plan: a search or two and a few cheap-model reads per trip, plus one primary-model call
+  for the route.
+- The full itinerary: today's cost per planned city (about $0.15–0.35) times the number of legs,
+  plus build time of a few minutes for each city not yet loaded.
+- Very large cities (Tokyo, London) can exceed the 15-minute on-demand build allowance on public
+  OpenStreetMap servers. They need building in parts (central districts first), a self-hosted
+  Overpass, or curating ahead of time (the curated-city shortlist).
+- Countries whose place data is mostly not in English (Japan) wait on the language decision
+  (answer 5) for good search quality, though the broad plan itself can work from English sources.
+
+**Order.** This builds on multi-city legs, so it comes after step 2 of the suggested order above:
+legs and per-leg solving first, then the broad-plan step and the "Build full itinerary" button, then
+saving country research.
 
 ---
 
