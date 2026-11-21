@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 import psycopg
 import pyotp
+import pytest
 
 from tests.integration.test_auth import EMAIL, PASSWORD, client  # noqa: F401  (fixture)
 
@@ -55,3 +56,47 @@ async def test_cities_and_leaderboard_for_an_admin_only(
         with psycopg.connect(database_url, autocommit=True) as db:
             db.execute("DELETE FROM trips")
             db.execute("DELETE FROM cities WHERE slug = 'portville'")
+
+
+async def test_costs_add_up_recorded_spend_and_show_live_balances(
+    client: tuple[httpx.AsyncClient, str],  # noqa: F811
+    database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.api import costs
+
+    async def openrouter() -> costs.OpenRouterLive:
+        return costs.OpenRouterLive(available=True, total_usd=2.09, remaining_usd=22.91)
+
+    async def tavily() -> costs.TavilyLive:
+        return costs.TavilyLive(available=False, problem="offline")
+
+    monkeypatch.setattr(costs, "_openrouter", openrouter)
+    monkeypatch.setattr(costs, "_tavily", tavily)
+    costs._cache.clear()
+    http, secret = client
+    with psycopg.connect(database_url, autocommit=True) as db:
+        for purpose, cost in (("parse", 0.02), ("extract", 0.01), ("explain", 0.03)):
+            db.execute(
+                "INSERT INTO llm_calls (purpose, model, prompt_tokens, completion_tokens,"
+                " cached_tokens, cost_usd, seconds) VALUES (%s, 'm', 1, 1, 0, %s, 1)",
+                (purpose, cost),
+            )
+        db.execute(
+            "INSERT INTO spend_log (service, purpose, cost_usd) VALUES ('openrouter',"
+            " 'evaluation', 0.5)"
+        )
+    try:
+        code = pyotp.TOTP(secret).now()
+        await http.post("/auth/login", json={"email": EMAIL, "password": PASSWORD, "code": code})
+        month = (await http.get("/admin/costs")).json()
+        assert month["recorded"]["month"]["by_purpose"] == {
+            "planning": 0.05, "live checks": 0.01, "evaluation": 0.5
+        }  # fmt: skip
+        assert month["recorded"]["month"]["total_usd"] == 0.56
+        assert month["openrouter"]["remaining_usd"] == 22.91
+        assert month["tavily"] == {**month["tavily"], "available": False, "problem": "offline"}
+    finally:
+        with psycopg.connect(database_url, autocommit=True) as db:
+            db.execute("DELETE FROM llm_calls")
+            db.execute("DELETE FROM spend_log")

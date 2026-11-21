@@ -26,6 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     import psycopg
     from timezonefinder import TimezoneFinder
 
+    from backend import spend
     from backend.breaker import CircuitBreaker
     from backend.config import get_settings
     from backend.db.session import sync_database_url
@@ -67,6 +68,15 @@ def main(argv: list[str] | None = None) -> int:
                 today=args.today,
             ),
         )
+        # Not a stored trip, so its model calls aren't in llm_calls: the portal's costs record it.
+        spend.record(
+            conn,
+            service="openrouter",
+            purpose="planning",
+            cost_usd=outcome.ledger.cost_usd,
+            detail={"source": "command line", "request": args.request[:200]},
+        )
+        conn.commit()
 
     print(f"\nstatus: {outcome.status} ({outcome.mode})")
     if outcome.question:

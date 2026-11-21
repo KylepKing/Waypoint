@@ -135,6 +135,7 @@ def run(
     case_seconds: float | None = None,
     out_dir: Path | None = None,
     progress: bool = True,
+    on_spend: Callable[[float, dict[str, Any]], object] | None = None,
 ) -> list[ArmSummary]:
     """Every arm on every case, until the spend or time cap. With `out_dir`, each case's result is
     appended to results.jsonl as soon as it's checked."""
@@ -167,6 +168,8 @@ def run(
             except Exception as exc:  # one broken case shouldn't end the run
                 output = ArmOutput(None, "failed", 0.0, reason=f"{type(exc).__name__}: {exc}")
             spent += output.cost_usd
+            if on_spend is not None and output.cost_usd > 0:  # the portal's costs (spend_log)
+                on_spend(output.cost_usd, {"arm": arm.name, "case": case.id})
             report = check(output.plan, case.trip, reference) if output.plan else None
             result = CaseResult(
                 arm.name, case.id, case.difficulty, case.expect_feasible, output, report
@@ -306,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
             max_seconds=args.max_minutes * 60,
             case_seconds=args.case_seconds,
             out_dir=out,
+            on_spend=lambda cost, detail: _record(conn, cost, detail),
         )
     write(summaries, out, results_written=True)
     print((out / "summary.md").read_text(encoding="utf-8"))
@@ -316,6 +320,13 @@ def main(argv: list[str] | None = None) -> int:
         if any(r is not None and r < args.fail_under for r in rates):
             return 1
     return 0
+
+
+def _record(conn: Any, cost: float, detail: dict[str, Any]) -> None:
+    from backend import spend
+
+    spend.record(conn, service="openrouter", purpose="evaluation", cost_usd=cost, detail=detail)
+    conn.commit()
 
 
 def _rate(flags: Sequence[bool]) -> float | None:
