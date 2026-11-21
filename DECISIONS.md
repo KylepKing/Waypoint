@@ -699,7 +699,15 @@ So the portal is built for a hosted Waypoint from the start, not adapted later:
 3. ~~Rewritten descriptions: on or off by default?~~ **Off by default** (owner, 2026-11-21): portal builds
    keep Wikivoyage text as written, which is free; turning the rewrite on for a job shows its
    projected cost first (above).
-4. Will anyone besides the owner get admin access?
+4. ~~Will anyone besides the owner get admin access?~~ **Others later** (owner, 2026-11-21). So:
+   - admins are a role on accounts, not one hard-wired owner: an admin can invite another admin
+     (an emailed, single-use, expiring invite link; the invitee sets their own password and second
+     factor), and remove one, but never the last admin;
+   - the audit log names which admin did each action;
+   - a narrower role (for example read-only: cities, leaderboard and costs, but no builds) can be
+     added when a second person needs it, without changing the design.
+
+With all four answered, decision 12 is ready to build in the order above.
 
 ---
 
