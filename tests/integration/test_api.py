@@ -47,6 +47,7 @@ async def client(database_url: str, queue: InMemoryConnector) -> AsyncIterator[h
     with psycopg.connect(database_url, autocommit=True) as db:
         db.execute("DELETE FROM trips")
         db.execute("DELETE FROM llm_calls")
+        db.execute("DELETE FROM map_usage")
 
 
 @pytest.fixture
@@ -319,3 +320,20 @@ async def test_without_a_home_currency_prices_show_alone_and_no_rates_note(
     trip = (await client.get(f"/trips/{trip_id}")).json()
     assert trip["home_currency"] is None and trip["rates"] is None
     assert trip["days"][0]["hotel_price_per_night"]["text"] == "$300.00"
+
+
+async def test_map_tiles_stop_at_the_monthly_cap(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "map_tile_monthly_limit", 1500)
+    before = (await client.get("/map/allowance")).json()
+    assert (before["used"], before["limit"], before["allowed"]) == (0, 1500, True)
+    for requests in (1000, 600):
+        reply = await client.post("/map/usage", json={"provider": "carto", "requests": requests})
+        assert reply.status_code == 204
+    after = (await client.get("/map/allowance")).json()
+    assert (after["used"], after["allowed"]) == (1600, False)
+    too_many = await client.post("/map/usage", json={"provider": "carto", "requests": 5000})
+    assert too_many.status_code == 422  # one report can't push the count far

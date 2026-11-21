@@ -349,8 +349,17 @@ default http://127.0.0.1:8000, so the home-currency cookie works without CORS). 
 - **9.3** Result screen: day tabs, stops with times and walks, flags (`hours_unconfirmed`, ...),
   mode banners (degraded, basic, infeasible, clarify), money with the rates attribution link,
   walking-time estimate label, Wikivoyage attribution.
-- **9.4** MapLibre map: stay area, numbered pins, CARTO tiles behind `VITE_MAP_TILE_URL` /
-  `VITE_MAP_TILE_ATTRIBUTION` (decision 7).
+- **9.4 (done in its PR)** MapLibre map beside the itinerary (above it on phones), loaded lazily:
+  the day's hotel and numbered stops (hover links list and pins), the visiting order as a dashed
+  line (straight segments, not streets), and a ten-minute walk ring around the hotel. The solver's
+  stay area isn't in the API, so it isn't drawn. Tiles: `frontend/src/map/basemap.ts`, from
+  `VITE_MAP_TILE_URL` / `VITE_MAP_TILE_ATTRIBUTION`; default OSM's own tiles (CARTO now needs a key;
+  decision 7 update). Pick a provider before launch.
+  CARTO cap (user decision 2026-11-21: 980,000 of the 1M free requests a month): browsers count
+  requests to CARTO and report them (`POST /map/usage`, `map_usage`, migration 0016); maps ask
+  `GET /map/allowance` first and draw without a basemap once the month reaches
+  `MAP_TILE_MONTHLY_LIMIT`. Cached tiles count too, so the count errs high; if the API can't be
+  reached the basemap is skipped, so the cap holds.
 - **9.5** Stay22 affiliate links (needs the user's Stay22 account id; never created for them).
 
 ### Later: keep what trips learn (decision 11, proposed)

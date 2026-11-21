@@ -12,9 +12,12 @@ import {
   TriangleAlert,
   Utensils,
 } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 
 import { getTrip, type Day, type Stop, type StopFlag, type TripView } from "../api";
+
+// MapLibre is most of the bundle: loaded only when an itinerary is shown.
+const TripMap = lazy(() => import("../map/TripMap").then((m) => ({ default: m.TripMap })));
 
 // Flags are codes; this is where they become words (backend/harness/verify.py StopFlag).
 const FLAG_TEXT: Record<StopFlag, string> = {
@@ -26,13 +29,16 @@ const FLAG_TEXT: Record<StopFlag, string> = {
 
 export function ResultScreen({ tripId, onEdit }: { tripId: string; onEdit: (request: string) => void }) {
   const trip = useQuery({ queryKey: ["trip", tripId, "result"], queryFn: () => getTrip(tripId) });
+  const [dayIndex, setDayIndex] = useState(0);
+  const [hot, setHot] = useState<number | null>(null); // the stop hovered, in the list or on the map
   if (trip.isPending) return <Centered>Loading your itinerary…</Centered>;
   if (trip.isError) return <Centered>{trip.error.message}</Centered>;
   const t = trip.data;
   if (t.outcome === "infeasible") return <Infeasible trip={t} onEdit={() => onEdit(t.request)} />;
+  const day = t.mode === "basic" ? undefined : t.days[dayIndex];
   return (
-    <main className="topo min-h-[calc(100vh-64px)]">
-      <div className="mx-auto max-w-[680px] space-y-5 px-4 py-6 sm:px-6">
+    <main className="topo flex min-h-[calc(100vh-64px)] flex-col lg:grid lg:grid-cols-[minmax(460px,640px)_1fr]">
+      <div className="mx-auto w-full max-w-[680px] space-y-5 px-4 py-6 sm:px-6 lg:max-w-none">
         <Banners trip={t} />
         <Header trip={t} />
         {t.mode === "basic" ? (
@@ -46,11 +52,18 @@ export function ResultScreen({ tripId, onEdit }: { tripId: string; onEdit: (requ
                 {t.explanation}
               </p>
             )}
-            <Days trip={t} />
+            <Days trip={t} index={dayIndex} onIndex={setDayIndex} hot={hot} onHot={setHot} />
           </>
         )}
         <Credits trip={t} />
       </div>
+      {day && (
+        <div className="order-first h-[320px] border-b border-line lg:sticky lg:top-16 lg:order-none lg:h-[calc(100vh-64px)] lg:border-b-0 lg:border-l">
+          <Suspense fallback={<div className="h-full w-full bg-paper-2" />}>
+            <TripMap day={day} hot={hot} onHot={setHot} />
+          </Suspense>
+        </div>
+      )}
     </main>
   );
 }
@@ -118,8 +131,15 @@ function Header({ trip }: { trip: TripView }) {
   );
 }
 
-function Days({ trip }: { trip: TripView }) {
-  const [index, setIndex] = useState(0);
+interface DaysProps {
+  trip: TripView;
+  index: number;
+  onIndex: (index: number) => void;
+  hot: number | null;
+  onHot: (sequence: number | null) => void;
+}
+
+function Days({ trip, index, onIndex: setIndex, hot, onHot }: DaysProps) {
   const day = trip.days[index];
   if (!day) return null;
   const must = new Set((trip.constraints?.must_include ?? []).map((n) => n.toLowerCase()));
@@ -165,6 +185,8 @@ function Days({ trip }: { trip: TripView }) {
             stop={stop}
             estimated={trip.walking_times === "estimated"}
             mustInclude={must.has(stop.place.name.toLowerCase())}
+            hot={hot === stop.sequence}
+            onHot={onHot}
           />
         ))}
         <li className="flex items-center gap-3 pt-1">
@@ -178,7 +200,15 @@ function Days({ trip }: { trip: TripView }) {
   );
 }
 
-function StopRow({ stop, estimated, mustInclude }: { stop: Stop; estimated: boolean; mustInclude: boolean }) {
+interface StopProps {
+  stop: Stop;
+  estimated: boolean;
+  mustInclude: boolean;
+  hot: boolean;
+  onHot: (sequence: number | null) => void;
+}
+
+function StopRow({ stop, estimated, mustInclude, hot, onHot }: StopProps) {
   const { place } = stop;
   return (
     <li>
@@ -194,13 +224,17 @@ function StopRow({ stop, estimated, mustInclude }: { stop: Stop; estimated: bool
           </span>
         </div>
       )}
-      <div className="flex gap-3">
+      <div className="flex gap-3" onMouseEnter={() => onHot(stop.sequence)} onMouseLeave={() => onHot(null)}>
         <div className="flex w-8 flex-col items-center">
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-ink font-mono text-xs font-semibold text-card">
+          <span
+            className={`grid h-8 w-8 shrink-0 place-items-center rounded-full font-mono text-xs font-semibold text-card transition ${
+              hot ? "scale-110 bg-coral" : "bg-ink"
+            }`}
+          >
             {stop.sequence}
           </span>
         </div>
-        <div className="mb-1 flex-1 rounded-2xl border border-line bg-card p-3.5">
+        <div className={`mb-1 flex-1 rounded-2xl border bg-card p-3.5 transition ${hot ? "border-coral shadow-lg" : "border-line"}`}>
           <div className="flex items-start gap-3">
             <div className="min-w-0 flex-1">
               <p className="font-mono text-[11px] text-muted">
