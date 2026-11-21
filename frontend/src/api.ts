@@ -117,3 +117,52 @@ async function errorText(response: Response): Promise<string> {
     ? "The planner is unavailable right now. Please try again in a minute."
     : `Something went wrong (${response.status}).`;
 }
+
+// --- accounts and the dev portal (backend/api/auth.py) ---------------------------------------------
+
+export interface Me {
+  email: string;
+  role: "admin";
+}
+
+/** Who is signed in, or null. */
+export async function getMe(): Promise<Me | null> {
+  const response = await fetch("/api/auth/me");
+  if (response.status === 401) return null;
+  if (!response.ok) throw new ApiError(response.status, await errorText(response));
+  return (await response.json()) as Me;
+}
+
+/** Signs in. Resolves "code" when the password was right and the authenticator code is needed. */
+export async function signIn(email: string, password: string, code?: string): Promise<Me | "code"> {
+  const response = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, code: code || null }),
+  });
+  if (response.ok) return (await response.json()) as Me;
+  const message = await errorText(response);
+  if (response.status === 401 && message === "code required") return "code";
+  throw new ApiError(response.status, message);
+}
+
+export async function signOut(): Promise<void> {
+  await fetch("/api/auth/logout", { method: "POST", headers: { "X-CSRF-Token": csrfToken() } });
+}
+
+export interface Overview {
+  cities: Record<string, number>; // curated | on_demand -> how many
+  trips_planned: number;
+}
+
+export async function getOverview(): Promise<Overview> {
+  const response = await fetch("/api/admin/overview");
+  if (!response.ok) throw new ApiError(response.status, await errorText(response));
+  return (await response.json()) as Overview;
+}
+
+/** The readable CSRF cookie, repeated in a header on writes made while signed in. */
+function csrfToken(): string {
+  const match = document.cookie.match(/(?:^|;\s*)waypoint_csrf=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : "";
+}
