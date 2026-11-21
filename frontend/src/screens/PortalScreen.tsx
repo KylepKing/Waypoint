@@ -1,22 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { Building2, ChartColumn, Hammer, Receipt, type LucideIcon } from "lucide-react";
+import { Hammer, Receipt, type LucideIcon } from "lucide-react";
 
 import { getOverview, type Me } from "../api";
+import { CitiesSection } from "../portal/CitiesSection";
+import { LeaderboardSection } from "../portal/LeaderboardSection";
 
-// The dev portal's shell (decision 12, part 1). Each section arrives with a later part.
-const SECTIONS: { title: string; detail: string; icon: LucideIcon; part: number }[] = [
-  {
-    title: "Cities by country",
-    detail: "Every curated and on-demand city, with its data quality and trips planned.",
-    icon: Building2,
-    part: 2,
-  },
-  {
-    title: "Popularity leaderboard",
-    detail: "The most-planned cities this week, this month and all time.",
-    icon: ChartColumn,
-    part: 2,
-  },
+// Sections still to come (decision 12): each arrives with its part.
+const COMING: { title: string; detail: string; icon: LucideIcon; part: number }[] = [
   {
     title: "Costs",
     detail: "Spend this week, month and year by service, with live key balances.",
@@ -51,8 +41,13 @@ export function PortalScreen({ me }: { me: Me }) {
           </p>
         )}
 
+        <div className="mt-8 space-y-6">
+          <LeaderboardSection />
+          <CitiesSection />
+        </div>
+
         <div className="mt-8 grid gap-3 sm:grid-cols-2">
-          {SECTIONS.map(({ title, detail, icon: Icon, part }) => (
+          {COMING.map(({ title, detail, icon: Icon, part }) => (
             <div key={title} className="flex gap-3 rounded-2xl border border-dashed border-line bg-card/60 p-4">
               <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-paper text-ink-2">
                 <Icon className="h-[18px] w-[18px]" />
