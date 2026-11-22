@@ -232,3 +232,96 @@ export async function getCosts(): Promise<Costs> {
   if (!response.ok) throw new ApiError(response.status, await errorText(response));
   return (await response.json()) as Costs;
 }
+
+// --- build jobs (decision 12, part 5) ---
+
+export interface CatalogHit {
+  geonames_id: number;
+  name: string;
+  region: string | null;
+  country: string;
+  population: number;
+  entry: string | null;
+  loaded: boolean;
+}
+
+export type BuildMode = "curated" | "on_demand";
+
+export interface Projection {
+  cost_usd: [number, number];
+  minutes: [number, number];
+  disk_gb: [number, number];
+  notes: string[];
+}
+
+export interface BuildEstimate {
+  cities: number;
+  concurrency: number;
+  curated: Projection;
+  on_demand: Projection;
+}
+
+export interface JobCity {
+  id: string;
+  geonames_id: number;
+  name: string;
+  country: string;
+  slug: string | null;
+  status: TripStatus;
+  stage: string | null;
+  error: string | null;
+  summary: { places?: number; with_hours?: number; with_wikivoyage?: number; walking_routes?: boolean };
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface BuildEvent {
+  job_city_id: string;
+  at: string;
+  stage: string;
+  detail: string;
+}
+
+export interface BuildJob {
+  id: string;
+  created_at: string;
+  created_by: string | null;
+  mode: BuildMode;
+  llm_descriptions: boolean;
+  cities: JobCity[];
+  events: BuildEvent[];
+}
+
+async function getJson<T>(url: string): Promise<T> {
+  const response = await fetch(url);
+  if (!response.ok) throw new ApiError(response.status, await errorText(response));
+  return (await response.json()) as T;
+}
+
+export function searchCatalog(q: string, country: string | null): Promise<CatalogHit[]> {
+  const params = new URLSearchParams({ q, limit: "30" });
+  if (country) params.set("country", country);
+  return getJson(`/api/admin/catalog?${params}`);
+}
+
+export function getBuildEstimate(cities: number, llmDescriptions: boolean): Promise<BuildEstimate> {
+  return getJson(`/api/admin/builds/estimate?cities=${cities}&llm_descriptions=${llmDescriptions}`);
+}
+
+export function getBuildJobs(): Promise<BuildJob[]> {
+  return getJson("/api/admin/builds");
+}
+
+export function getBuildJob(id: string): Promise<BuildJob> {
+  return getJson(`/api/admin/builds/${id}`);
+}
+
+export async function queueBuild(geonamesIds: number[], mode: BuildMode, llmDescriptions: boolean): Promise<BuildJob> {
+  const response = await fetch("/api/admin/builds", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
+    body: JSON.stringify({ geonames_ids: geonamesIds, mode, llm_descriptions: llmDescriptions }),
+  });
+  if (!response.ok) throw new ApiError(response.status, await errorText(response));
+  return (await response.json()) as BuildJob;
+}

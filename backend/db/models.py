@@ -590,3 +590,59 @@ class CatalogCity(Base):
     lon: Mapped[float] = mapped_column(Float)
     population: Mapped[int] = mapped_column(BigInteger)
     timezone: Mapped[str] = mapped_column(Text)
+
+
+# --- build jobs (decision 12, part 5) ---
+
+
+class BuildJob(Base):
+    """Not in the spec: a batch of up to 10 cities queued from the dev portal, built in parallel."""
+
+    __tablename__ = "build_jobs"
+    __table_args__ = (CheckConstraint(one_of("mode", "curated", "on_demand"), "mode"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    mode: Mapped[str] = mapped_column(Text)
+    llm_descriptions: Mapped[bool] = mapped_column(server_default="false")
+
+
+class BuildJobCity(Base):
+    """One city in a build job: its status, the stage it's on, and its summary when done."""
+
+    __tablename__ = "build_job_cities"
+    __table_args__ = (
+        CheckConstraint(one_of("status", "queued", "running", "done", "failed"), "status"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("build_jobs.id", ondelete="CASCADE"), index=True
+    )
+    geonames_id: Mapped[int] = mapped_column(BigInteger)
+    name: Mapped[str] = mapped_column(Text)
+    country: Mapped[str] = mapped_column(Text)
+    slug: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default="queued")
+    stage: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    summary: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BuildEvent(Base):
+    """A stage a city's build reached, as it happened: the portal's live progress."""
+
+    __tablename__ = "build_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    job_city_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("build_job_cities.id", ondelete="CASCADE"), index=True
+    )
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    stage: Mapped[str] = mapped_column(Text)
+    detail: Mapped[str] = mapped_column(Text)
