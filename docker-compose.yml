@@ -9,6 +9,8 @@ x-app: &app
     target: app
   image: waypoint-app
   env_file: .env
+  environment:
+    ROUTER_SERVICE_URL: http://router:8080
 
 services:
   db:
@@ -68,6 +70,8 @@ services:
     deploy:
       replicas: 2
     env_file: .env
+    environment:
+      ROUTER_SERVICE_URL: http://router:8080
     volumes:
       - ./data:/app/data:ro
       - hf-cache:/home/waypoint/.cache/huggingface  # embedding model weights, downloaded once
@@ -88,6 +92,8 @@ services:
     image: waypoint-worker
     command: ["sh", "-c", "exec procrastinate --app=backend.jobs.app.app worker --queues=builds --concurrency=$${BUILD_CONCURRENCY:-4}"]
     env_file: .env
+    environment:
+      ROUTER_SERVICE_URL: http://router:8080
     volumes:
       - ./data:/app/data
       - hf-cache:/home/waypoint/.cache/huggingface
@@ -96,6 +102,24 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+
+  # Walking graphs for every region (decision 12, part 5b): builds a region's graph when a curated
+  # city build asks for it, and serves all of them from one address (docker/router/server.py).
+  router:
+    build:
+      context: .
+      dockerfile: docker/router/Dockerfile
+    image: waypoint-router
+    volumes:
+      - ./data/raw:/data/raw:ro
+      - ./data/osrm:/data/osrm
+    ports:
+      - "127.0.0.1:5001:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/graphs || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   # Walking travel times. Needs the graph built once by osrm-prepare (below), so it is behind the
   # `routing` profile:  docker compose --profile routing up -d osrm

@@ -5,7 +5,8 @@ import httpx
 import pytest
 
 from backend.config import get_settings
-from backend.pipeline.matrix import fetch_durations, tiles
+from backend.pipeline import matrix
+from backend.pipeline.matrix import fetch_durations, router_url, tiles
 
 
 def test_small_matrix_is_one_tile() -> None:
@@ -58,3 +59,33 @@ def test_fetch_durations_stitches_tiles_back_into_one_matrix() -> None:
         for j in range(5):
             expected = None if 4 in (i, j) and i != j else 10.0 * abs(i - j)
             assert matrix[i][j] == expected, (i, j)
+
+
+def test_graphs_the_router_service_has_ready_get_its_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in {
+        "DATABASE_URL": "postgresql+psycopg://u:p@localhost/db",
+        "OPENROUTER_API_KEY": "sk-or-test",
+        "ROUTER_SERVICE_URL": "http://router:8080",
+        "OSRM_GRAPH": "louisiana-latest",
+    }.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    graphs = {"oregon-latest": {"status": "ready"}, "ohio-latest": {"status": "building"}}
+    asked: list[str] = []
+
+    def get(url: str, **_: object) -> httpx.Response:
+        asked.append(url)
+        return httpx.Response(200, json=graphs, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    matrix.forget_service_graphs()
+    try:
+        assert router_url("oregon-latest") == "http://router:8080/oregon-latest"
+        assert router_url("ohio-latest") is None  # still building: estimated until it's ready
+        assert router_url("louisiana-latest") == "http://osrm:5000"  # configured routers first
+        assert asked == ["http://router:8080/graphs"]  # asked once, then cached
+    finally:
+        matrix.forget_service_graphs()
+        get_settings.cache_clear()

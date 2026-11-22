@@ -16,8 +16,9 @@ step's memory is freed when it ends, and one city's failure can't take the other
 downloads (a region's extract, the Wikivoyage dump) are fetched once under an advisory lock, so two
 cities in one region don't download it twice.
 
-Walking graphs need the OSRM tools, which this service doesn't have: a city whose region already
-has a router uses it; otherwise its walking times are estimated until the router service lands.
+Walking graphs are built by the router service (docker/router), which this service asks and then
+waits on: a region's graph is built once and serves every city in it. A graph that fails to build
+doesn't fail the city; its walking times are then estimated.
 """
 
 import asyncio
@@ -25,6 +26,7 @@ import logging
 import re
 import subprocess
 import sys
+import time as clock
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -37,11 +39,12 @@ from typing import Any
 import httpx
 import psycopg
 
+from backend.config import get_settings
 from backend.db.session import sync_database_url
 from backend.jobs.app import BUILD_CITY, BUILDS_QUEUE, app
 from backend.pipeline import cities
 from backend.pipeline.ingest_osm import RAW_DATA
-from backend.pipeline.matrix import router_url
+from backend.pipeline.matrix import forget_service_graphs, router_url
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +118,10 @@ class Builder:
     run: Callable[[list[str]], list[str]] = run_module
     fetch: Callable[[str, Path], date | None] = fetch
     define: Callable[[psycopg.Connection[Any], int], str] = define_from_catalog
+    # Build a walking graph through the router service, reporting progress; StepFailed if it fails.
+    walking_graph: Callable[[str, Callable[[str], None]], None] = lambda graph, report: (
+        request_graph(graph, report)
+    )
     raw: Path = RAW_DATA
 
 
@@ -219,12 +226,42 @@ def _curated(
     graph = entry.routing_graph
     if graph and router_url(graph):
         progress("walking graph", f"uses the {graph} router")
+    elif graph and get_settings().router_service_url:
+        progress("walking graph", f"building {graph} (shared by every city in the region)")
+        try:
+            builder.walking_graph(graph, lambda detail: progress("walking graph", detail))
+            progress("walking graph", f"ready: real walking times from the {graph} router")
+        except (StepFailed, httpx.HTTPError) as exc:
+            progress("walking graph", f"failed, walking times estimated: {exc}")
     else:
-        progress(
-            "walking graph",
-            "skipped: walking times are estimated until the router service builds graphs",
-        )
+        progress("walking graph", "skipped: no router service, walking times estimated")
     return slug
+
+
+GRAPH_POLL_SECONDS = 10
+GRAPH_TIMEOUT_SECONDS = 4 * 3600
+
+
+def request_graph(graph: str, report: Callable[[str], None]) -> None:
+    """Ask the router service to build the graph (it builds each once), then wait until it
+    serves it, reporting each new step."""
+    service = (get_settings().router_service_url or "").rstrip("/")
+    with httpx.Client(base_url=service, timeout=30) as client:
+        client.post(f"/graphs/{graph}").raise_for_status()
+        deadline = clock.monotonic() + GRAPH_TIMEOUT_SECONDS
+        said = ""
+        while clock.monotonic() < deadline:
+            g = client.get(f"/graphs/{graph}").json()
+            if g.get("status") == "ready":
+                forget_service_graphs()
+                return
+            if g.get("status") == "failed":
+                raise StepFailed(str(g.get("detail")))
+            if g.get("detail") and g["detail"] != said:
+                said = g["detail"]
+                report(said)
+            clock.sleep(GRAPH_POLL_SECONDS)
+    raise StepFailed(f"{graph} took longer than {GRAPH_TIMEOUT_SECONDS // 3600} hours")
 
 
 BUILDING = re.compile(r"\bbuilding .+ as (\S+)$")

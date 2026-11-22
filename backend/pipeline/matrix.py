@@ -12,6 +12,7 @@ so larger sets are split into tiles of sources x destinations that each fit unde
 
 import argparse
 import logging
+import time
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -75,7 +76,38 @@ def router_url(graph: str | None) -> str | None:
     settings = get_settings()
     if graph in settings.osrm_routers:
         return settings.osrm_routers[graph]
-    return settings.osrm_url if graph == settings.osrm_graph else None
+    if graph == settings.osrm_graph:
+        return settings.osrm_url
+    service = settings.router_service_url
+    if service and service_graphs(service).get(graph) == "ready":
+        return f"{service.rstrip('/')}/{graph}"
+    return None
+
+
+SERVICE_TTL_SECONDS = 30
+_service_cache: dict[str, tuple[float, dict[str, str]]] = {}
+
+
+def service_graphs(service: str) -> dict[str, str]:
+    """{graph: status} from the router service, cached briefly. Empty if it's unreachable: places
+    then get estimated walking times, as when any router is down."""
+    now = time.monotonic()
+    cached = _service_cache.get(service)
+    if cached and now - cached[0] < SERVICE_TTL_SECONDS:
+        return cached[1]
+    try:
+        response = httpx.get(f"{service.rstrip('/')}/graphs", timeout=3)
+        response.raise_for_status()
+        graphs = {name: str(g.get("status")) for name, g in response.json().items()}
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        logger.warning("router service unavailable: %s", exc)
+        graphs = {}
+    _service_cache[service] = (now, graphs)
+    return graphs
+
+
+def forget_service_graphs() -> None:
+    _service_cache.clear()
 
 
 def ensure_walking_times(
