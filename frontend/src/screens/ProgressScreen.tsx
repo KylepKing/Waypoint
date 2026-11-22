@@ -39,8 +39,11 @@ interface Props {
 
 export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
   const { events, end, connected } = useTripEvents(tripId);
-  // The trip itself: its text now, its outcome (question, failure) once the stream ends.
-  const trip = useQuery({ queryKey: ["trip", tripId, end?.status], queryFn: () => getTrip(tripId) });
+  // The trip itself: its text now, its start time once the first stage arrives (the worker has
+  // picked it up; fetched while queued, it has none, and the timer needs it), its outcome (question,
+  // failure) once the stream ends.
+  const started = events.length > 0;
+  const trip = useQuery({ queryKey: ["trip", tripId, started, end?.status], queryFn: () => getTrip(tripId) });
   const request = trip.data?.request ?? "";
   const edit = () => onEdit(request);
   const elapsed = useElapsed(trip.data?.started_at ?? null, trip.data?.finished_at ?? null);

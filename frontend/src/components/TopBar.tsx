@@ -12,6 +12,10 @@ const CRUMBS: { key: Screen; label: string }[] = [
 
 interface Props {
   screen: Screen;
+  // Steps that can be opened from here: the request always; the open trip's planning and
+  // itinerary once reached, so leaving for the portal never loses a trip in progress.
+  open: Screen[];
+  onStep: (screen: Screen) => void;
   me: Me | null;
   onHome: () => void;
   onSignIn: () => void;
@@ -19,7 +23,7 @@ interface Props {
   onSignOut: () => void;
 }
 
-export function TopBar({ screen, me, onHome, onSignIn, onPortal, onSignOut }: Props) {
+export function TopBar({ screen, open, onStep, me, onHome, onSignIn, onPortal, onSignOut }: Props) {
   const current = CRUMBS.findIndex((c) => c.key === screen);
   return (
     <header className="sticky top-0 z-40 border-b border-line/70 bg-paper/85 backdrop-blur">
@@ -39,9 +43,13 @@ export function TopBar({ screen, me, onHome, onSignIn, onPortal, onSignOut }: Pr
         <nav className="mx-auto hidden items-center gap-1 md:flex" aria-label="Progress">
           {CRUMBS.map((c, i) => (
             <div key={c.key} className="flex items-center gap-1">
-              <div
-                className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-sm transition ${
-                  i === current ? "bg-ink text-card" : i < current ? "text-ink" : "text-muted"
+              <button
+                type="button"
+                onClick={() => onStep(c.key)}
+                disabled={i === current || !open.includes(c.key)}
+                aria-current={i === current ? "step" : undefined}
+                className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-sm transition enabled:hover:bg-paper-2 disabled:cursor-default ${
+                  i === current ? "bg-ink text-card" : i < current || open.includes(c.key) ? "text-ink" : "text-muted"
                 }`}
               >
                 <span
@@ -50,7 +58,7 @@ export function TopBar({ screen, me, onHome, onSignIn, onPortal, onSignOut }: Pr
                   }`}
                 />
                 {c.label}
-              </div>
+              </button>
               {i < CRUMBS.length - 1 && (
                 <svg width="34" height="8" className="text-line">
                   <line x1="2" y1="4" x2="32" y2="4" stroke="currentColor" strokeWidth="2" strokeDasharray="2 4" strokeLinecap="round" />

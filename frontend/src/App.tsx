@@ -25,6 +25,8 @@ export function App() {
   const [tripId, setTripId] = useState<string | null>(tripInUrl);
   const [screen, setScreen] = useState<Screen>(tripId ? "progress" : "request");
   const [request, setRequest] = useState("");
+  // How far the open trip has got: planning once queued, the itinerary once opened.
+  const [reached, setReached] = useState<Screen[]>(tripId ? ["progress"] : []);
   const queries = useQueryClient();
   const me = useQuery({ queryKey: ["me"], queryFn: getMe, retry: false });
   useEffect(() => {
@@ -60,6 +62,7 @@ export function App() {
           setRequest(text);
           setTripId(trip.trip_id);
           setTripInUrl(trip.trip_id);
+          setReached(["progress"]);
           setScreen("progress");
         }}
       />
@@ -69,7 +72,10 @@ export function App() {
       <ProgressScreen
         key={tripId}
         tripId={tripId}
-        onOpen={() => setScreen("result")}
+        onOpen={() => {
+          setReached(["progress", "result"]);
+          setScreen("result");
+        }}
         onEdit={(text) => {
           setRequest(text);
           toRequest();
@@ -92,6 +98,11 @@ export function App() {
     <div className="min-h-screen">
       <TopBar
         screen={screen}
+        open={["request", ...(tripId ? reached : [])]}
+        onStep={(step) => {
+          if (step !== "request") setTripInUrl(tripId);
+          setScreen(step);
+        }}
         me={me.data ?? null}
         onHome={toRequest}
         onSignIn={() => setScreen("signin")}
