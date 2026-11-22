@@ -29,7 +29,9 @@ export interface TripEnd {
   mode: "full" | "degraded" | "basic" | null;
 }
 
-export function useTripEvents(tripId: string) {
+/** `round` goes up each time the traveler answers a question: the stream ended there, and the
+ * same trip is planned again. */
+export function useTripEvents(tripId: string, round = 0) {
   const [events, setEvents] = useState<TripEvent[]>([]);
   const [end, setEnd] = useState<TripEnd | null>(null);
   const [connected, setConnected] = useState(false);
@@ -50,7 +52,7 @@ export function useTripEvents(tripId: string) {
       source.close();
     });
     return () => source.close();
-  }, [tripId]);
+  }, [tripId, round]);
 
   return { events, end, connected };
 }

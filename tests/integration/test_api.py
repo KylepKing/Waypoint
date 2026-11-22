@@ -16,9 +16,13 @@ from procrastinate.testing import InMemoryConnector
 from backend.api import events
 from backend.api.main import app
 from backend.db.session import get_engine, get_sessionmaker
+from backend.harness.constraints import TripConstraints
+from backend.harness.orchestrator import TripOutcome
+from backend.jobs import store
 from backend.jobs.app import EVENTS_CHANNEL, PLAN_TRIP, TRIPS_QUEUE
 from backend.jobs.app import defer_app as jobs
 from backend.jobs.tasks import Planner, run_trip
+from backend.llm.gateway import Ledger
 from tests.harness.fake_llm import FakeLLM
 from tests.integration.test_jobs import PLANNED
 from tests.integration.test_orchestrator import REQUEST
@@ -337,3 +341,62 @@ async def test_map_tiles_stop_at_the_monthly_cap(
     assert (after["used"], after["allowed"]) == (1600, False)
     too_many = await client.post("/map/usage", json={"provider": "carto", "requests": 5000})
     assert too_many.status_code == 422  # one report can't push the count far
+
+
+async def test_an_answer_continues_the_same_trip(
+    client: httpx.AsyncClient, queue: InMemoryConnector, database_url: str
+) -> None:
+    trip_id = (await client.post("/trips", json={"request": "Six days in Tokyo"})).json()["trip_id"]
+    url = f"/trips/{trip_id}/answer"
+    assert (await client.post(url, json={"answer": "March 4"})).status_code == 409  # not asked yet
+    with psycopg.connect(database_url, autocommit=True) as db:
+        db.execute(
+            "UPDATE trips SET status = 'done', outcome = 'clarify', question = 'When?',"
+            " finished_at = now() WHERE id = %s",
+            (trip_id,),
+        )
+    assert (await client.post(url, json={"answer": "   "})).status_code == 422
+    assert (await client.post(url, json={"answer": " March 4, 2031 "})).status_code == 202
+    assert (await client.post(url, json={"answer": "March 5"})).status_code == 409  # once only
+    assert len(queue.jobs) == 2 and queue.jobs[2]["args"] == {"trip_id": trip_id}
+
+    trip = (await client.get(f"/trips/{trip_id}")).json()
+    assert (trip["status"], trip["outcome"], trip["question"]) == ("queued", None, None)
+    assert trip["request"] == "Six days in Tokyo"
+    assert [(c["question"], c["answer"]) for c in trip["clarifications"]] == [
+        ("When?", "March 4, 2031")
+    ]
+    with psycopg.connect(database_url, autocommit=True) as db:
+        assert store.start(db, trip_id) == (
+            "Six days in Tokyo\n\nYou asked: When?\nThe traveler answered: March 4, 2031"
+        )
+        # A question asked after parsing (an unknown city) saved constraints; saving again is fine.
+        outcome = TripOutcome("x", ledger=Ledger(cap_usd=1), on_event=None)
+        outcome.status = "clarify"
+        outcome.constraints = TripConstraints(city="Tokyo", start_date=date(2031, 3, 4), nights=5)
+        assert store.save_outcome(db, trip_id, outcome)
+        db.execute("UPDATE trips SET status = 'running' WHERE id = %s", (trip_id,))
+        assert store.save_outcome(db, trip_id, outcome)
+
+
+async def test_a_queue_that_is_down_leaves_the_question_open(
+    client: httpx.AsyncClient, database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trip_id = (await client.post("/trips", json={"request": "A week away"})).json()["trip_id"]
+    with psycopg.connect(database_url, autocommit=True) as db:
+        db.execute(
+            "UPDATE trips SET status = 'done', outcome = 'clarify', question = 'Where?',"
+            " finished_at = now() WHERE id = %s",
+            (trip_id,),
+        )
+
+    class Down:
+        async def defer_async(self, **kwargs: Any) -> int:
+            raise ConnectionError("no queue")
+
+    monkeypatch.setattr(jobs, "configure_task", lambda *a, **k: Down())
+    response = await client.post(f"/trips/{trip_id}/answer", json={"answer": "Lisbon"})
+    assert response.status_code == 503
+    trip = (await client.get(f"/trips/{trip_id}")).json()
+    assert (trip["outcome"], trip["question"]) == ("clarify", "Where?")
+    assert trip["clarifications"] == []

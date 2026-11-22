@@ -48,6 +48,16 @@ class RatesNote(BaseModel):
     attribution_url: str
 
 
+class TripAnswer(BaseModel):
+    answer: str = Field(min_length=1, max_length=1000, description="The answer, in plain words")
+
+
+class Clarification(BaseModel):
+    question: str
+    answer: str
+    at: datetime
+
+
 class TripAccepted(BaseModel):
     trip_id: uuid.UUID
     status: TripStatus
@@ -116,6 +126,7 @@ class TripView(BaseModel):
     id: uuid.UUID
     status: TripStatus
     request: str
+    clarifications: list[Clarification] = []  # questions asked while planning, with their answers
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
