@@ -204,3 +204,15 @@ def test_no_time_left_starts_no_request() -> None:
     with pytest.raises(WikivoyageUnavailable, match="out of time"):
         find_article("Lisbon", *LISBON, "Q597", fake.client(), UA, deadline=time.monotonic() + 5)
     assert fake.requests == []  # nothing started with under REQUEST_SECONDS left
+
+
+def test_the_citys_own_article_beats_a_qualified_one_for_the_region() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.wikidata.org":
+            link = {"enwikivoyage": {"title": "Tokyo (prefecture)"}}
+            return httpx.Response(200, json={"entities": {"Q1490": {"sitelinks": link}}})
+        page = {"title": "Tokyo", "coordinates": [{"lat": 35.68, "lon": 139.76}]}
+        return httpx.Response(200, json={"query": {"pages": [page]}})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert find_article("Tokyo", 35.6769, 139.7639, "Q1490", client, "test") == "Tokyo"
