@@ -5,8 +5,10 @@ from typing import Any
 
 import httpx
 import pytest
+import shapely
 
 from backend.config import get_settings
+from backend.pipeline.ingest_osm import Place
 from backend.pipeline.on_demand import (
     USER_AGENT,
     BuildFailed,
@@ -15,6 +17,8 @@ from backend.pipeline.on_demand import (
     _places_query,
     fetch_extract,
     geocode,
+    most_notable,
+    place_name,
 )
 from tests.test_wikivoyage_api import FakeWikivoyage
 
@@ -74,6 +78,66 @@ def test_geocoding_keeps_settlements_with_a_country() -> None:
             osm_ref="relation/5400890",
         )
     ]
+
+
+TOKYO = {  # as Nominatim returns it: a province, linked to its city, out to the Pacific islands
+    **LISBON,
+    "name": "Tokyo",
+    "addresstype": "province",
+    "osm_id": 1543125,
+    "lat": "35.6768601",
+    "lon": "139.7638947",
+    "boundingbox": ["20.2145811", "35.8984245", "135.8536855", "154.2055410"],
+    "address": {"country_code": "jp"},
+    "extratags": {"linked_place": "city"},
+}
+
+
+def test_a_city_filed_as_a_province_counts_and_only_its_centre_is_used() -> None:
+    (tokyo,) = geocode("Tokyo", nominatim([TOKYO]))
+    assert tokyo.boxed and tokyo.slug == "tokyo-jp"
+    west, south, east, north = tokyo.bbox
+    assert 35.5 < south < 35.6 < 35.7 < north < 35.8 and 139.6 < west < 139.7 < east < 140
+    assert "area(" not in _places_query(tokyo)  # the box, not the boundary
+
+
+def test_a_state_or_a_real_country_is_not_a_city_but_a_tiny_country_is() -> None:
+    state = {**TOKYO, "addresstype": "state", "extratags": {"linked_place": "state"}}
+    japan = {**TOKYO, "addresstype": "country", "extratags": {"linked_place": "country"}}
+    monaco = {
+        **LISBON,
+        "name": "Monaco",
+        "addresstype": "country",
+        "address": {"country_code": "mc"},
+    }
+    found = geocode("x", nominatim([state, japan, monaco]))
+    assert [f.name for f in found] == ["Monaco"]
+
+
+def test_a_dense_citys_places_are_capped_by_how_well_documented_they_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.pipeline import on_demand
+
+    monkeypatch.setattr(on_demand, "MAX_PLACES", 20)
+    here = Located("Tokyo", "", "JP", 35.68, 139.76, (139.6, 35.5, 139.9, 35.8), "relation/1")
+
+    def place(i: int, category: str, **tags: str) -> Place:
+        return Place(f"node/{i}", str(i), category, shapely.Point(139.76, 35.68 + i / 1e4), tags)
+
+    cafes = [place(i, "restaurant") for i in range(100)]
+    famous = [place(500 + i, "restaurant", wikidata="Q1") for i in range(3)]
+    museums = [place(600 + i, "attraction") for i in range(10)]
+    kept = most_notable([*cafes, *famous, *museums], here)
+    assert len(kept) == 20
+    assert {p.osm_id for p in famous} <= {p.osm_id for p in kept}  # documented beats nearer
+    assert sum(p.category == "attraction" for p in kept) >= 7  # restaurants can't crowd them out
+
+
+def test_names_without_latin_letters_use_the_english_one() -> None:
+    assert place_name({"name": "東京タワー", "name:en": "Tokyo Tower"}) == "Tokyo Tower"
+    assert place_name({"name": "Museu do Fado", "name:en": "Fado Museum"}) == "Museu do Fado"
+    assert place_name({"name": "寿司"}) == "寿司"
 
 
 def test_a_geocoder_failure_is_a_build_failure() -> None:
@@ -188,7 +252,7 @@ def test_a_busy_overpass_server_is_skipped_for_the_next_one() -> None:
     extract = fetch_extract(located, httpx.Client(transport=httpx.MockTransport(handler)))
     assert len(extract.places) == 2
     assert asked[:2] == [first, second]  # the places query moved on from the 502
-    assert len(asked) == 5  # lines: 502, timed out, then the third server
+    assert len(asked) == 7  # density: 502, then answered; lines: 502, timed out, the third server
 
 
 def test_a_query_overpass_rejects_stops_at_once() -> None:

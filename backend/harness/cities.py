@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 import psycopg
 
+from backend.names import normalize_name
 from backend.pipeline.on_demand import (
     BuildFailed,
     Encode,
@@ -76,9 +77,19 @@ class OnDemandCities:
     timezone_at: TimezoneAt
     today: date
 
-    def resolve(self, name: str, *, deadline_seconds: float | None = None) -> Resolved:
+    def resolve(
+        self,
+        name: str,
+        *,
+        country: str | None = None,
+        region: str | None = None,
+        deadline_seconds: float | None = None,
+    ) -> Resolved:
+        """`country` (ISO code) and `region` narrow it down when the traveler gave them."""
         try:
-            found = geocode(name, self.client)
+            found = geocode(f"{name}, {region}" if region else name, self.client, country=country)
+            if not found and (region or country):  # a wrong or unusual region: the name alone
+                found = geocode(name, self.client)
         except BuildFailed as exc:
             return Failed(f"couldn't look up {name!r}: {exc}")
         if not found:
@@ -143,6 +154,8 @@ def _rival(best: Located, other: Located) -> bool:
     """Another settlement of similar standing, somewhere else, that the traveler may have meant."""
     if other.osm_ref == best.osm_ref or best.importance <= 0:
         return False
+    if normalize_name(other.name) != normalize_name(best.name):
+        return False  # a different place that happens to match ("Cancun" also finds Changchun)
     close_in_standing = other.importance >= AMBIGUOUS_IMPORTANCE * best.importance
     return close_in_standing and _km(best, other) >= AMBIGUOUS_DISTANCE_KM
 

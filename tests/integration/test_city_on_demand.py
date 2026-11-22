@@ -301,3 +301,18 @@ def test_a_failed_build_falls_back_to_basic_mode(db: psycopg.Connection[Any]) ->
     assert (outcome.status, outcome.mode, outcome.fallbacks) == ("planned", "basic", ["basic"])
     assert outcome.explanation.startswith(BASIC_NOTICE)
     assert outcome.failure_reason.startswith("couldn't build Lisbon, Portugal")
+
+
+def test_only_places_sharing_the_name_are_asked_about(db: psycopg.Connection[Any]) -> None:
+    changchun = {**LISBON_HIT, "name": "Changchun", "osm_id": 7, "lat": "43.9", "lon": "125.3"}
+    found = cities(db, FakeOsm([LISBON_HIT, changchun])).resolve("Lisbon")
+    assert isinstance(found, Found)  # not "Which Lisbon: Lisbon or Changchun?"
+
+
+def test_a_loaded_city_is_matched_in_the_country_the_traveler_named(
+    db: psycopg.Connection[Any],
+) -> None:
+    cities(db, FakeOsm([LISBON_HIT])).resolve("Lisbon")
+    repo = PlaceRepository(db, TopicEmbedder())
+    assert repo.city_slug("Lisbon", "PT") == repo.city_slug("Lisbon") == "lisbon-pt"
+    assert repo.city_slug("Lisbon", "US") is None

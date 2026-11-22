@@ -28,10 +28,11 @@ deadline.
 
 import argparse
 import logging
+import math
 import re
 import time as clock
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -49,9 +50,13 @@ from backend.pipeline.embed import document_text
 from backend.pipeline.ingest_osm import Extract, Place, build_hours, load
 from backend.pipeline.ingest_wikivoyage import osm_description
 from backend.pipeline.osm_tags import (
+    ATTRACTION_TOURISM,
     FOOTWAY,
+    HOTEL_TOURISM,
     MAJOR_ROAD,
     NOT_A_POI,
+    RESTAURANT_AMENITY,
+    VENUE_AMENITY,
     line_feature_kind,
     place_category,
     point_feature_kinds,
@@ -65,6 +70,18 @@ NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 USER_AGENT = "Waypoint/0.1 (travel planner; on-demand city build)"
 # What Nominatim calls a settlement worth planning a trip in.
 SETTLEMENT = {"city", "town", "village", "municipality", "suburb", "borough", "hamlet"}
+# A whole country this small is a city to a traveler (Monaco, Vatican City).
+SMALL_COUNTRY_KM = 30
+# A boundary wider or taller than this holds far more than the city (Tokyo's reaches islands 1,000
+# km away), so only the area around its centre is used.
+MAX_AREA_KM = 60
+CENTRE_KM = 12  # each way from the centre
+# More restaurants than this and the city is dense: only its better-documented places are fetched,
+# and street lines are skipped (there would be hundreds of thousands).
+DENSE_RESTAURANTS = 2_500
+MAX_PLACES = 2_500  # what a build can embed in its time; the most notable are kept
+# How many of MAX_PLACES each category may take; what one leaves unused goes to the rest.
+PLACE_SHARES = {"hotel": 0.15, "attraction": 0.35, "restaurant": 0.35, "venue": 0.15}
 RELATION_AREA_OFFSET = 3_600_000_000  # Overpass area id = relation id + this
 MIN_QUERY_SECONDS = 30  # don't start a query with less time than this left before the deadline
 _sleep = clock.sleep  # tests replace it
@@ -87,6 +104,7 @@ class Located:
     osm_ref: str  # "relation/5400890": stable, so the city is found again in any language
     importance: float = 0.0  # Nominatim's 0..1 prominence, to tell a real alternative from noise
     wikidata: str = ""  # "Q597": the city's Wikidata item, if OSM names one (finds its Wikivoyage)
+    boxed: bool = False  # its boundary is too big to use: `bbox` is the area around its centre
 
     @property
     def slug(self) -> str:
@@ -100,8 +118,10 @@ Encode = Callable[[list[str]], Sequence[Sequence[float]]]  # document texts -> u
 TimezoneAt = Callable[[float, float], str | None]  # (lat, lon) -> IANA name
 
 
-def geocode(name: str, client: httpx.Client, limit: int = 5) -> list[Located]:
-    """Settlements matching `name`, best first. Empty if none."""
+def geocode(
+    name: str, client: httpx.Client, limit: int = 5, country: str | None = None
+) -> list[Located]:
+    """Settlements matching `name` (in `country`, an ISO code, if given), best first."""
     try:
         response = client.get(
             NOMINATIM_URL,
@@ -112,6 +132,7 @@ def geocode(name: str, client: httpx.Client, limit: int = 5) -> list[Located]:
                 "extratags": 1,
                 "limit": limit,
                 "accept-language": "en",
+                **({"countrycodes": country.lower()} if country else {}),
             },
             headers={"User-Agent": user_agent()},
         )
@@ -121,32 +142,60 @@ def geocode(name: str, client: httpx.Client, limit: int = 5) -> list[Located]:
         raise BuildFailed(f"geocoding failed: {type(exc).__name__}") from exc
     found = []
     for r in results:
-        kind = r.get("addresstype") or r.get("type")
-        country = (r.get("address") or {}).get("country_code")
-        if kind not in SETTLEMENT or not country or not r.get("osm_type"):
+        code = (r.get("address") or {}).get("country_code")
+        if not code or not r.get("osm_type"):
             continue
         south, north, west, east = (float(v) for v in r["boundingbox"])
+        lat, lon = float(r["lat"]), float(r["lon"])
+        size_km = max(_km_north(north - south), _km_east(east - west, lat))
+        if not _is_settlement(r, size_km):
+            continue
+        boxed = size_km > MAX_AREA_KM
+        if boxed:
+            north, south = min(north, lat + CENTRE_KM / 111), max(south, lat - CENTRE_KM / 111)
+            reach = CENTRE_KM / _km_east(1, lat)
+            east, west = min(east, lon + reach), max(west, lon - reach)
         found.append(
             Located(
                 name=r.get("name") or name,
                 display_name=r.get("display_name") or name,
-                country=country.upper(),
-                lat=float(r["lat"]),
-                lon=float(r["lon"]),
+                country=code.upper(),
+                lat=lat,
+                lon=lon,
                 bbox=(west, south, east, north),
                 osm_ref=f"{r['osm_type']}/{r['osm_id']}",
                 importance=float(r.get("importance") or 0.0),
                 wikidata=wikidata_tag(r.get("extratags")),
+                boxed=boxed,
             )
         )
     return found
+
+
+def _is_settlement(result: dict[str, Any], size_km: float) -> bool:
+    """A city by its own type, or by the place its boundary is linked to: OSM files Tokyo as a
+    province and Kuala Lumpur as a state, each linked to its city. Or a country of city size."""
+    kind = result.get("addresstype") or result.get("type")
+    linked = (result.get("extratags") or {}).get("linked_place")
+    if kind in SETTLEMENT or linked in SETTLEMENT:
+        return True
+    return kind == "country" and size_km <= SMALL_COUNTRY_KM
+
+
+def _km_north(degrees: float) -> float:
+    return degrees * 111
+
+
+def _km_east(degrees: float, lat: float) -> float:
+    return degrees * 111 * max(0.05, math.cos(math.radians(lat)))
 
 
 def fetch_extract(located: Located, client: httpx.Client, deadline: float | None = None) -> Extract:
     """The city's places and aspect features from Overpass. Lines are optional: if that (larger)
     query fails, the city is still built, and aspects score from points alone."""
     extract = Extract()
-    for element in _overpass(_places_query(located), client, deadline):
+    dense = _restaurants(located, client, deadline) > DENSE_RESTAURANTS
+    for element in _overpass(_places_query(located, dense), client, deadline):
         tags = element.get("tags") or {}
         point = _point(element)
         if point is None:
@@ -154,8 +203,12 @@ def fetch_extract(located: Located, client: httpx.Client, deadline: float | None
         osm_id = f"{element['type']}/{element['id']}"
         category = place_category(tags)
         if category:
-            extract.places.append(Place(osm_id, tags["name"], category, point, tags))
+            extract.places.append(Place(osm_id, place_name(tags), category, point, tags))
         extract.features.extend((osm_id, kind, point.wkb) for kind in point_feature_kinds(tags))
+    extract.places = most_notable(extract.places, located)
+    if dense:
+        logger.info("%s is dense: skipping street features", located.name)
+        return extract
     if not _room(deadline, get_settings().on_demand_overpass_timeout_seconds):
         logger.warning("no time left for street features in %s", located.name)
         return extract
@@ -305,18 +358,76 @@ def _describe(conn: psycopg.Connection[Any], city_id: object, city: str) -> int:
     return len(rows)
 
 
+def place_name(tags: Mapping[str, str]) -> str:
+    """The local name, or the English one when the local name has no Latin letters ("東京タワー" ->
+    "Tokyo Tower"), so a traveler can read it and Wikivoyage listings and searches can match it."""
+    name, english = tags["name"], tags.get("name:en")
+    latin = any(unicodedata.name(ch, "").startswith("LATIN") for ch in name)
+    return english if english and not latin else name
+
+
+def most_notable(places: list[Place], located: Located) -> list[Place]:
+    """At most MAX_PLACES, keeping each category's share: the best documented (Wikidata, then
+    opening hours and a website), and among equals those nearest the centre."""
+    if len(places) <= MAX_PLACES:
+        return places
+
+    def rank(place: Place) -> tuple[float, float]:
+        t = place.tags
+        known = 3 * ("wikidata" in t) + 2 * ("opening_hours" in t)
+        known += ("website" in t) or ("contact:website" in t)
+        here = place.point.centroid
+        east = (here.x - located.lon) * _km_east(1, located.lat) / 111
+        away = math.hypot(here.y - located.lat, east)
+        return (-known, away)
+
+    ordered = sorted(places, key=rank)
+    kept: list[Place] = []
+    for category, share in PLACE_SHARES.items():
+        kept += [p for p in ordered if p.category == category][: int(share * MAX_PLACES)]
+    chosen = {id(p) for p in kept}
+    rest = [p for p in ordered if id(p) not in chosen]
+    return kept + rest[: MAX_PLACES - len(kept)]
+
+
+def _restaurants(located: Located, client: httpx.Client, deadline: float | None) -> int:
+    """How many named restaurants the area has: how dense it is, before fetching everything."""
+    setup, where = _area(located)
+    timeout = get_settings().on_demand_overpass_timeout_seconds
+    query = (
+        f"[out:json][timeout:{timeout}];{setup}"
+        f'nwr["amenity"="restaurant"]["name"]{where};out count;'
+    )
+    for element in _overpass(query, client, deadline):
+        if element.get("type") == "count":
+            return int((element.get("tags") or {}).get("total") or 0)
+    return 0
+
+
 def _area(located: Located) -> tuple[str, str]:
     """An Overpass statement setting up the city's area, and the filter that uses it. A relation
-    is the city's own boundary; anything else falls back to its bounding box."""
+    is the city's own boundary; anything else, or a boundary too big to use, its bounding box."""
     kind, _, osm_id = located.osm_ref.partition("/")
-    if kind == "relation":
+    if kind == "relation" and not located.boxed:
         return f"area(id:{RELATION_AREA_OFFSET + int(osm_id)})->.city;", "(area.city)"
     west, south, east, north = located.bbox
     return "", f"({south},{west},{north},{east})"
 
 
-def _places_query(located: Located) -> str:
+def _places_query(located: Located, dense: bool = False) -> str:
     setup, where = _area(located)
+    if dense:  # tens of thousands of places: the sights, and what has hours or a Wikidata item
+        sights = "|".join(sorted(HOTEL_TOURISM | ATTRACTION_TOURISM))
+        eat = "|".join(sorted(RESTAURANT_AMENITY | VENUE_AMENITY))
+        return (
+            f"[out:json][timeout:{get_settings().on_demand_overpass_timeout_seconds}];{setup}("
+            f'nwr["tourism"~"^({sights})$"]["name"]{where};'
+            f'nwr["amenity"~"^({eat})$"]["name"]["opening_hours"]{where};'
+            f'nwr["amenity"~"^({eat})$"]["name"]["wikidata"]{where};'
+            f'nwr["leisure"]["name"]["wikidata"]{where};'
+            f'nwr["historic"]["name"]{where};'
+            ");out center tags;"
+        )
     skip = "|".join(sorted(NOT_A_POI))
     return (
         f"[out:json][timeout:{get_settings().on_demand_overpass_timeout_seconds}];{setup}("
