@@ -55,6 +55,7 @@ export interface TripView {
   id: string;
   status: TripStatus;
   request: string;
+  created_at: string;
   started_at: string | null;
   finished_at: string | null;
   outcome: "planned" | "infeasible" | "clarify" | "unsupported_city" | null;

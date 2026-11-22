@@ -1,5 +1,7 @@
 """Choosing a city's Geofabrik region and slug (backend/pipeline/city_sources.py). No network."""
 
+from datetime import date
+
 import pytest
 
 from backend.pipeline.city_sources import DefineFailed, geofabrik_region, slug_for
@@ -36,3 +38,12 @@ def test_the_smallest_region_holding_the_city_wins() -> None:
 def test_slugs_are_ascii_and_tell_namesakes_apart() -> None:
     assert slug_for("Tórshavn", "FO", None, set()) == "torshavn-fo"
     assert slug_for("Portland", "US", "OR", {"portland-us"}) == "portland-or-us"
+
+
+def test_geofabrik_latest_falls_back_to_last_weeks_dated_copies() -> None:
+    from backend.jobs.builds import dated_extracts
+
+    url = "https://download.geofabrik.de/north-america/us/rhode-island/rhode-island-latest.osm.pbf"
+    dated = dated_extracts(url, today=date(2026, 11, 21))
+    assert dated[0].endswith("/rhode-island/rhode-island-261120.osm.pbf") and len(dated) == 7
+    assert dated_extracts("https://example.com/region-latest.osm.pbf") == []

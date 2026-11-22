@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     osrm_graph: str | None = None
     # More routers, for cities in other regions: {"graph name": "base URL"}, as JSON in .env.
     osrm_routers: dict[str, str] = {}
+    # The router service (docker/router): builds and serves a graph for every region. Compose sets
+    # it; unset, only the routers above are used.
+    router_service_url: str | None = None
     osrm_profile: Literal["foot", "bicycle", "car"] = "foot"
     osrm_max_table_size: int = Field(default=1000, gt=0)
     # Per request. A slower answer counts as a failure for the breaker; the plan then uses

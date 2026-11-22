@@ -16,8 +16,9 @@ step's memory is freed when it ends, and one city's failure can't take the other
 downloads (a region's extract, the Wikivoyage dump) are fetched once under an advisory lock, so two
 cities in one region don't download it twice.
 
-Walking graphs need the OSRM tools, which this service doesn't have: a city whose region already
-has a router uses it; otherwise its walking times are estimated until the router service lands.
+Walking graphs are built by the router service (docker/router), which this service asks and then
+waits on: a region's graph is built once and serves every city in it. A graph that fails to build
+doesn't fail the city; its walking times are then estimated.
 """
 
 import asyncio
@@ -25,11 +26,12 @@ import logging
 import re
 import subprocess
 import sys
+import time as clock
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
@@ -37,11 +39,12 @@ from typing import Any
 import httpx
 import psycopg
 
+from backend.config import get_settings
 from backend.db.session import sync_database_url
 from backend.jobs.app import BUILD_CITY, BUILDS_QUEUE, app
 from backend.pipeline import cities
 from backend.pipeline.ingest_osm import RAW_DATA
-from backend.pipeline.matrix import router_url
+from backend.pipeline.matrix import forget_service_graphs, router_url
 
 logger = logging.getLogger(__name__)
 
@@ -77,17 +80,37 @@ def fetch(url: str, path: Path) -> date | None:
         return None
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
-    with httpx.stream("GET", url, follow_redirects=True, timeout=120) as response:
-        response.raise_for_status()
-        modified = response.headers.get("last-modified")
-        with part.open("wb") as out:
-            for chunk in response.iter_bytes(1 << 20):
-                out.write(chunk)
+    for candidate in [url, *dated_extracts(url)]:
+        with httpx.stream("GET", candidate, follow_redirects=True, timeout=120) as response:
+            if response.status_code == 404 and (candidate != url or dated_extracts(url)):
+                continue  # Geofabrik's "latest" can point at a day not yet published
+            response.raise_for_status()
+            modified = response.headers.get("last-modified")
+            with part.open("wb") as out:
+                for chunk in response.iter_bytes(1 << 20):
+                    out.write(chunk)
+            url = candidate
+            break
+    else:
+        raise StepFailed(f"no download for {url}, nor a dated copy from the past week")
     part.replace(path)
     built = parsedate_to_datetime(modified).date() if modified else None
     with (RAW_DATA / "SNAPSHOT.md").open("a", encoding="utf-8") as log:  # as add_city.sh logs it
         log.write(f"| `{path.name}` | {url} | {path.stat().st_size} | {built or 'unknown'} | |\n")
     return built
+
+
+DATED_DAYS = 7
+
+
+def dated_extracts(url: str, today: date | None = None) -> list[str]:
+    """For Geofabrik's `<region>-latest.osm.pbf`, its dated copies (`<region>-YYMMDD.osm.pbf`)
+    from the past week, newest first: "latest" sometimes redirects to a day not yet published."""
+    if "geofabrik.de" not in url or not url.endswith("-latest.osm.pbf"):
+        return []
+    day = today or datetime.now(UTC).date()
+    stem = url.removesuffix("-latest.osm.pbf")
+    return [f"{stem}-{(day - timedelta(days=n)):%y%m%d}.osm.pbf" for n in range(1, DATED_DAYS + 1)]
 
 
 def define_from_catalog(conn: psycopg.Connection[Any], geonames_id: int) -> str:
@@ -115,6 +138,10 @@ class Builder:
     run: Callable[[list[str]], list[str]] = run_module
     fetch: Callable[[str, Path], date | None] = fetch
     define: Callable[[psycopg.Connection[Any], int], str] = define_from_catalog
+    # Build a walking graph through the router service, reporting progress; StepFailed if it fails.
+    walking_graph: Callable[[str, Callable[[str], None]], None] = lambda graph, report: (
+        request_graph(graph, report)
+    )
     raw: Path = RAW_DATA
 
 
@@ -219,12 +246,42 @@ def _curated(
     graph = entry.routing_graph
     if graph and router_url(graph):
         progress("walking graph", f"uses the {graph} router")
+    elif graph and get_settings().router_service_url:
+        progress("walking graph", f"building {graph} (shared by every city in the region)")
+        try:
+            builder.walking_graph(graph, lambda detail: progress("walking graph", detail))
+            progress("walking graph", f"ready: real walking times from the {graph} router")
+        except (StepFailed, httpx.HTTPError) as exc:
+            progress("walking graph", f"failed, walking times estimated: {exc}")
     else:
-        progress(
-            "walking graph",
-            "skipped: walking times are estimated until the router service builds graphs",
-        )
+        progress("walking graph", "skipped: no router service, walking times estimated")
     return slug
+
+
+GRAPH_POLL_SECONDS = 10
+GRAPH_TIMEOUT_SECONDS = 4 * 3600
+
+
+def request_graph(graph: str, report: Callable[[str], None]) -> None:
+    """Ask the router service to build the graph (it builds each once), then wait until it
+    serves it, reporting each new step."""
+    service = (get_settings().router_service_url or "").rstrip("/")
+    with httpx.Client(base_url=service, timeout=30) as client:
+        client.post(f"/graphs/{graph}").raise_for_status()
+        deadline = clock.monotonic() + GRAPH_TIMEOUT_SECONDS
+        said = ""
+        while clock.monotonic() < deadline:
+            g = client.get(f"/graphs/{graph}").json()
+            if g.get("status") == "ready":
+                forget_service_graphs()
+                return
+            if g.get("status") == "failed":
+                raise StepFailed(str(g.get("detail")))
+            if g.get("detail") and g["detail"] != said:
+                said = g["detail"]
+                report(said)
+            clock.sleep(GRAPH_POLL_SECONDS)
+    raise StepFailed(f"{graph} took longer than {GRAPH_TIMEOUT_SECONDS // 3600} hours")
 
 
 BUILDING = re.compile(r"\bbuilding .+ as (\S+)$")

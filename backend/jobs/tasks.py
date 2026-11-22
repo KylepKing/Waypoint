@@ -14,6 +14,7 @@ already degrades rather than raising for the failures it expects.
 
 import asyncio
 import logging
+import os
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
@@ -69,7 +70,7 @@ class Planner:
 
 @app.task(name=PLAN_TRIP, queue=TRIPS_QUEUE)
 async def plan_trip(trip_id: str) -> None:
-    await run_trip(trip_id, await asyncio.to_thread(_planner))
+    await run_trip(trip_id, await asyncio.to_thread(shared_planner))
 
 
 async def run_trip(trip_id: str, planner: Planner) -> None:
@@ -223,3 +224,19 @@ def _planner() -> Planner:
         cities=cities,
         build_seconds=settings.on_demand_build_seconds,
     )
+
+
+_planner_lock = threading.Lock()
+
+
+def shared_planner() -> Planner:
+    """The process's planner, built once: a trip that arrives while the warm start is still loading
+    waits for it instead of loading the models a second time."""
+    with _planner_lock:
+        return _planner()
+
+
+# The worker (compose sets PLANNER_WARM_START) loads the embedding model and the rest when it
+# starts, so the first trip it takes doesn't wait for them while still showing as queued.
+if os.environ.get("PLANNER_WARM_START", "").lower() == "true":
+    threading.Thread(target=shared_planner, name="warm-planner", daemon=True).start()

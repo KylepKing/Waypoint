@@ -62,7 +62,8 @@ pnpm --dir frontend dev           # http://localhost:5173 (it forwards /api to t
 | `api` | FastAPI on **localhost:8000**: `POST /trips`, `GET /trips/{id}`, `GET /trips/{id}/events` (server-sent events), `/map/*`. |
 | `worker` | Plans queued trips (Procrastinate jobs). |
 | `builder` | Builds cities queued from the dev portal, `BUILD_CONCURRENCY` (4) at once. |
-| `osrm` | Walking routes for curated cities (`routing` profile). |
+| `router` | Builds a walking graph for each region a curated build needs, and serves them all (on the host at **localhost:5001**, `/graphs` lists them). |
+| `osrm` | The original single-region router (`routing` profile); `router` serves its graph too. |
 
 **Costs.** Each trip spends real money on model calls, capped per trip (`LLM_TRIP_BUDGET_USD`): about
 $0.10–0.15 for a city already loaded, more with live checks (about $0.30 in testing) or when a new
@@ -106,9 +107,10 @@ scripts/add_city.sh savannah-us --llm-descriptions  # model-rewritten descriptio
 
 **From the dev portal** instead: in *Build jobs*, pick up to 10 catalog cities, choose curated or
 on-demand (with the projected cost, time and disk for each), and queue them. The `builder` service
-(`docker compose up -d builder`) runs the same steps for each city in parallel, saves straight to the
-database, and the portal shows every city's stages as they happen. It doesn't build walking graphs
-yet: a city in a region that already has a router uses it, others get estimated walking times.
+(`docker compose up -d builder router`) runs the same steps for each city in parallel, saves straight
+to the database, and the portal shows every city's stages as they happen. For a region without a
+walking graph, the `router` service builds one (once per region, one region at a time; a large
+region can take an hour and several GB of memory) and serves it, with no `.env` change or restart.
 
 The script downloads the extract (logged in `data/raw/SNAPSHOT.md`), runs the four steps below, builds the
 walking graph and starts a router for its region (registered in `.env`), then prints a summary.
@@ -138,6 +140,11 @@ Build the walking graph once per extract (a few minutes, ~730 MB in `data/osrm/`
 docker compose run --rm osrm-prepare louisiana-latest
 docker compose --profile routing up -d osrm
 ```
+
+Or let the `router` service do both: it serves every finished graph in `data/osrm/`, and builds one
+on request (`curl -X POST localhost:5001/graphs/louisiana-latest`, from `data/raw/<name>.osm.pbf`).
+The API and worker find its graphs through `ROUTER_SERVICE_URL`; routers in `OSRM_ROUTERS` and
+`OSRM_GRAPH` still come first.
 
 ## Planning from the command line
 
