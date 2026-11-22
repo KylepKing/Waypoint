@@ -1,20 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { Hammer, type LucideIcon } from "lucide-react";
 
 import { getOverview, type Me } from "../api";
+import { BuildsSection } from "../portal/BuildsSection";
 import { CitiesSection } from "../portal/CitiesSection";
 import { CostsSection } from "../portal/CostsSection";
 import { LeaderboardSection } from "../portal/LeaderboardSection";
-
-// Sections still to come (decision 12): each arrives with its part.
-const COMING: { title: string; detail: string; icon: LucideIcon; part: number }[] = [
-  {
-    title: "Build jobs",
-    detail: "Pick up to 10 cities and build them in parallel, with live progress.",
-    icon: Hammer,
-    part: 5,
-  },
-];
 
 export function PortalScreen({ me }: { me: Me }) {
   const overview = useQuery({ queryKey: ["overview"], queryFn: getOverview });
@@ -39,22 +29,8 @@ export function PortalScreen({ me }: { me: Me }) {
         <div className="mt-8 space-y-6">
           <LeaderboardSection />
           <CitiesSection />
+          <BuildsSection />
           <CostsSection />
-        </div>
-
-        <div className="mt-8 grid gap-3 sm:grid-cols-2">
-          {COMING.map(({ title, detail, icon: Icon, part }) => (
-            <div key={title} className="flex gap-3 rounded-2xl border border-dashed border-line bg-card/60 p-4">
-              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-paper text-ink-2">
-                <Icon className="h-[18px] w-[18px]" />
-              </span>
-              <div>
-                <p className="font-semibold">{title}</p>
-                <p className="text-sm text-muted">{detail}</p>
-                <p className="mt-1 font-mono text-[11px] uppercase tracking-wider text-muted">Coming in part {part}</p>
-              </div>
-            </div>
-          ))}
         </div>
       </section>
     </main>

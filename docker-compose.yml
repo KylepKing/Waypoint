@@ -77,6 +77,26 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # City builds queued from the dev portal (decision 12, part 5), several at once
+  # (BUILD_CONCURRENCY, 4 by default; each build can use 1-3 GB of memory while it loads). It writes
+  # downloads to data/raw, so its data mount is writable.
+  builder:
+    build:
+      context: .
+      dockerfile: docker/app/Dockerfile
+      target: worker
+    image: waypoint-worker
+    command: ["sh", "-c", "exec procrastinate --app=backend.jobs.app.app worker --queues=builds --concurrency=$${BUILD_CONCURRENCY:-4}"]
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - hf-cache:/home/waypoint/.cache/huggingface
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
   # Walking travel times. Needs the graph built once by osrm-prepare (below), so it is behind the
   # `routing` profile:  docker compose --profile routing up -d osrm
   osrm:

@@ -61,6 +61,7 @@ pnpm --dir frontend dev           # http://localhost:5173 (it forwards /api to t
 | `migrate` | Runs `alembic upgrade head` once, then exits. The API waits for it. |
 | `api` | FastAPI on **localhost:8000**: `POST /trips`, `GET /trips/{id}`, `GET /trips/{id}/events` (server-sent events), `/map/*`. |
 | `worker` | Plans queued trips (Procrastinate jobs). |
+| `builder` | Builds cities queued from the dev portal, `BUILD_CONCURRENCY` (4) at once. |
 | `osrm` | Walking routes for curated cities (`routing` profile). |
 
 **Costs.** Each trip spends real money on model calls, capped per trip (`LLM_TRIP_BUDGET_USD`): about
@@ -103,7 +104,13 @@ scripts/add_city.sh savannah-us                     # descriptions as written (f
 scripts/add_city.sh savannah-us --llm-descriptions  # model-rewritten descriptions (~$0.10+)
 ```
 
-It downloads the extract (logged in `data/raw/SNAPSHOT.md`), runs the four steps below, builds the
+**From the dev portal** instead: in *Build jobs*, pick up to 10 catalog cities, choose curated or
+on-demand (with the projected cost, time and disk for each), and queue them. The `builder` service
+(`docker compose up -d builder`) runs the same steps for each city in parallel, saves straight to the
+database, and the portal shows every city's stages as they happen. It doesn't build walking graphs
+yet: a city in a region that already has a router uses it, others get estimated walking times.
+
+The script downloads the extract (logged in `data/raw/SNAPSHOT.md`), runs the four steps below, builds the
 walking graph and starts a router for its region (registered in `.env`), then prints a summary.
 The steps one at a time:
 
