@@ -6,6 +6,7 @@ import {
   getBuildEstimate,
   getBuildJob,
   getBuildJobs,
+  getCatalogCountries,
   queueBuild,
   searchCatalog,
   type BuildJob,
@@ -17,6 +18,8 @@ import {
 import { countryName } from "./countries";
 
 const MAX_CITIES = 10;
+// Countries always offered as filters, whatever the search shows.
+const PINNED = ["US"];
 // The stages backend/jobs/builds.py writes, in order.
 const STAGES: Record<BuildMode, string[]> = {
   curated: ["entry", "download", "places", "aspects", "descriptions", "embeddings", "walking graph", "summary"],
@@ -53,10 +56,12 @@ function Picker() {
   }, [search]);
 
   const hits = useQuery({ queryKey: ["catalog", term, country], queryFn: () => searchCatalog(term, country) });
-  // Countries to toggle: the ones in this search's results, plus the one chosen.
-  const countries = [...new Set([...(country ? [country] : []), ...(hits.data ?? []).map((h) => h.country)])].sort(
+  // Countries to toggle: the pinned ones, the one chosen, then the ones in this search's results.
+  // Any other country is a search away (CountryFinder).
+  const inResults = [...new Set((hits.data ?? []).map((h) => h.country))].sort(
     (a, b) => countryName(a).localeCompare(countryName(b)),
   );
+  const countries = [...new Set([...PINNED, ...(country ? [country] : []), ...inResults])];
   const estimate = useQuery({
     queryKey: ["build-estimate", Math.max(picked.length, 1), llm],
     queryFn: () => getBuildEstimate(Math.max(picked.length, 1), llm),
@@ -93,7 +98,8 @@ function Picker() {
           />
         </label>
         {countries.length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Country">
+          <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Country">
+            <CountryFinder onPick={setCountry} />
             {countries.map((code) => (
               <button
                 key={code}
@@ -210,6 +216,57 @@ function Picker() {
           </p>
         )}
       </div>
+    </div>
+  );
+}
+
+/** A small search over every country in the catalog; picking one filters the city list to it. */
+function CountryFinder({ onPick }: { onPick: (code: string) => void }) {
+  const all = useQuery({ queryKey: ["catalog-countries"], queryFn: getCatalogCountries, staleTime: Infinity });
+  const [text, setText] = useState("");
+  const term = text.trim().toLowerCase();
+  const matches = term
+    ? (all.data ?? [])
+        .filter((c) => countryName(c.country).toLowerCase().includes(term) || c.country.toLowerCase() === term)
+        .slice(0, 8)
+    : [];
+  const pick = (code: string) => {
+    onPick(code);
+    setText("");
+  };
+  return (
+    <div className="relative">
+      <label className="flex items-center gap-1 rounded-full border border-line bg-paper px-2.5 py-1">
+        <Search className="h-3 w-3 text-muted" />
+        <input
+          id="portal-country-search"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && matches[0]) pick(matches[0].country);
+            if (e.key === "Escape") setText("");
+          }}
+          placeholder="Find a country"
+          aria-label="Find a country"
+          className="w-28 bg-transparent text-xs focus:outline-none"
+        />
+      </label>
+      {term && (
+        <ul className="absolute left-0 top-full z-10 mt-1 w-60 overflow-hidden rounded-xl border border-line bg-card shadow-lg">
+          {matches.map((c) => (
+            <li key={c.country}>
+              <button
+                onClick={() => pick(c.country)}
+                className="flex w-full justify-between gap-2 px-3 py-1.5 text-left text-xs hover:bg-paper"
+              >
+                <span>{countryName(c.country)}</span>
+                <span className="font-mono tabular-nums text-muted">{c.cities.toLocaleString()} cities</span>
+              </button>
+            </li>
+          ))}
+          {all.data && matches.length === 0 && <li className="px-3 py-1.5 text-xs text-muted">No country matches.</li>}
+        </ul>
+      )}
     </div>
   );
 }

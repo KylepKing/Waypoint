@@ -325,3 +325,12 @@ export async function queueBuild(geonamesIds: number[], mode: BuildMode, llmDesc
   if (!response.ok) throw new ApiError(response.status, await errorText(response));
   return (await response.json()) as BuildJob;
 }
+
+export interface CatalogCountry {
+  country: string;
+  cities: number;
+}
+
+export function getCatalogCountries(): Promise<CatalogCountry[]> {
+  return getJson("/api/admin/catalog/countries");
+}

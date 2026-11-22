@@ -172,6 +172,26 @@ class CatalogHit(BaseModel):
     loaded: bool  # already in the database as a city
 
 
+class CatalogCountry(BaseModel):
+    country: str  # ISO 3166-1 alpha-2
+    cities: int
+
+
+@router.get("/catalog/countries")
+async def catalog_countries(_: Admin, session: Session) -> list[CatalogCountry]:
+    """Every country in the catalog with how many cities it has, most first: the build picker's
+    country filter."""
+    rows = (
+        await session.execute(
+            text(
+                "SELECT country, count(*) AS cities FROM city_catalog"
+                " GROUP BY country ORDER BY cities DESC, country"
+            )
+        )
+    ).all()
+    return [CatalogCountry.model_validate(r._mapping) for r in rows]
+
+
 @router.get("/catalog")
 async def catalog(
     _: Admin, session: Session, q: str = "", country: str | None = None, limit: int = 20
