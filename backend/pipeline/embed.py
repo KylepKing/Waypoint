@@ -17,7 +17,6 @@ from sentence_transformers import SentenceTransformer
 
 from backend.config import get_settings
 from backend.db.session import sync_database_url
-from backend.pipeline.cities import CITIES
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +27,7 @@ def document_text(name: str, category: str, description: str | None) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("city", choices=sorted(CITIES))
+    parser.add_argument("city", help="a city slug (backend/pipeline/cities.py)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # the model download is chatty

@@ -160,3 +160,42 @@ def _city(parsed: str | None) -> str | None:
     except (ValueError, AttributeError):
         return None
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+class CatalogHit(BaseModel):
+    geonames_id: int
+    name: str
+    region: str | None
+    country: str
+    population: int
+    entry: str | None  # the slug of its city entry, if one is defined
+    loaded: bool  # already in the database as a city
+
+
+@router.get("/catalog")
+async def catalog(
+    _: Admin, session: Session, q: str = "", country: str | None = None, limit: int = 20
+) -> list[CatalogHit]:
+    """World cities (GeoNames) whose name starts with `q`, most populous first, filtered by
+    country, with whether each is already defined or loaded. For picking cities to build."""
+    rows = (
+        await session.execute(
+            text(
+                "SELECT k.geonames_id, k.name, k.region, k.country, k.population,"
+                " s.slug AS entry, c.id IS NOT NULL AS loaded"
+                " FROM city_catalog k"
+                " LEFT JOIN city_sources s ON s.geonames_id = k.geonames_id"
+                " LEFT JOIN cities c ON c.slug = s.slug"
+                "   OR (c.country = k.country AND lower(c.name) = lower(k.name))"
+                " WHERE (lower(k.ascii_name) LIKE :q OR lower(k.name) LIKE :q)"
+                " AND (CAST(:country AS text) IS NULL OR k.country = :country)"
+                " ORDER BY k.population DESC LIMIT :n"
+            ),
+            {
+                "q": q.strip().lower().replace("%", "") + "%",
+                "country": country.upper() if country else None,
+                "n": max(1, min(limit, 100)),
+            },
+        )
+    ).all()
+    return [CatalogHit.model_validate(r._mapping) for r in rows]

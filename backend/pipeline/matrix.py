@@ -22,7 +22,6 @@ import psycopg
 from backend.breaker import CircuitBreaker
 from backend.config import get_settings
 from backend.db.session import sync_database_url
-from backend.pipeline.cities import CITIES
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +181,7 @@ def _fetch(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("city", choices=sorted(CITIES))
+    parser.add_argument("city", help="a city slug (backend/pipeline/cities.py)")
     parser.add_argument("--category", choices=["attraction", "restaurant", "venue", "hotel"])
     parser.add_argument("--limit", type=int, default=50)
     args = parser.parse_args(argv)

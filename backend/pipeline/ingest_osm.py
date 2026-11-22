@@ -29,7 +29,7 @@ from shapely.prepared import PreparedGeometry, prep
 from backend.db.session import sync_database_url
 from backend.money import currency_for_country
 from backend.pipeline import parse_hours
-from backend.pipeline.cities import CITIES, CityDefinition
+from backend.pipeline.cities import CityDefinition, city_definition
 from backend.pipeline.osm_tags import (
     VISIT_MINUTES,
     line_feature_kind,
@@ -67,13 +67,23 @@ def find_boundary(pbf: Path, city: CityDefinition) -> BaseGeometry:
         osmium.filter.TagFilter(("boundary", "administrative"))
     )
     for obj in areas:
-        if (
-            isinstance(obj, osmium.osm.Area)
-            and obj.tags.get("name") == city.boundary_name
-            and obj.tags.get("admin_level") == city.boundary_admin_level
-        ):
+        if not isinstance(obj, osmium.osm.Area):
+            continue
+        if city.boundary_osm_id is not None:
+            matches = not obj.from_way() and obj.orig_id() == city.boundary_osm_id
+        else:
+            matches = (
+                obj.tags.get("name") == city.boundary_name
+                and obj.tags.get("admin_level") == city.boundary_admin_level
+            )
+        if matches:
             return wkb.loads(_wkb.create_multipolygon(obj), hex=True)
-    raise SystemExit(f"boundary {city.boundary_name!r} not found in {pbf.name}")
+    which = (
+        f"relation {city.boundary_osm_id}"
+        if city.boundary_osm_id is not None
+        else f"{city.boundary_name!r} (admin level {city.boundary_admin_level})"
+    )
+    raise SystemExit(f"boundary {which} not found in {pbf.name}")
 
 
 def read_extract(pbf: Path, boundary: BaseGeometry) -> Extract:
@@ -357,7 +367,7 @@ def _dedupe(features: list[tuple[str, str, bytes]]) -> Iterator[tuple[str, str, 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("city", choices=sorted(CITIES))
+    parser.add_argument("city", help="a city slug (backend/pipeline/cities.py)")
     parser.add_argument(
         "--snapshot-date",
         type=date.fromisoformat,
@@ -367,7 +377,10 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    city: CityDefinition = CITIES[args.city]
+    try:
+        city: CityDefinition = city_definition(args.city)
+    except KeyError as exc:
+        raise SystemExit(exc.args[0]) from None
     assert city.extract is not None, "curated cities have an extract"
     pbf = RAW_DATA / city.extract
     started = clock.monotonic()
