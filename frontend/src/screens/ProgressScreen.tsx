@@ -43,11 +43,19 @@ export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
   // picked it up; fetched while queued, it has none, and the timer needs it), its outcome (question,
   // failure) once the stream ends.
   const started = events.length > 0;
-  const trip = useQuery({ queryKey: ["trip", tripId, started, end?.status], queryFn: () => getTrip(tripId) });
+  const trip = useQuery({
+    queryKey: ["trip", tripId, started, end?.status],
+    queryFn: () => getTrip(tripId),
+    // While it waits in line, check every few seconds for a planner picking it up.
+    refetchInterval: (q) => (q.state.data?.status === "queued" ? 3000 : false),
+  });
+  // Waiting for a planner: no stage is running yet, so none is shown as running.
+  const queued = trip.data?.status === "queued" && !started && end === null;
   const request = trip.data?.request ?? "";
   const edit = () => onEdit(request);
   const elapsed = useElapsed(trip.data?.started_at ?? null, trip.data?.finished_at ?? null);
-  const stages = stageStatuses(events, end !== null);
+  const elapsedQueued = useElapsed(queued ? (trip.data?.created_at ?? null) : null, null);
+  const stages = stageStatuses(events, end !== null || queued);
   const feed = useRef<HTMLDivElement>(null);
   useEffect(() => {
     feed.current?.scrollTo({ top: feed.current.scrollHeight }); // returns a Promise in new browsers
@@ -62,7 +70,11 @@ export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
               Trip <span className="text-ink">{tripId.slice(0, 8)}</span>
             </p>
             <h2 className="mt-1 font-display text-4xl font-medium tracking-tight sm:text-5xl">
-              {end === null ? (
+              {queued ? (
+                <>
+                  Waiting for a planner<span className="animate-pulse">…</span>
+                </>
+              ) : end === null ? (
                 <>
                   Plotting your route<span className="animate-pulse">…</span>
                 </>
@@ -75,6 +87,14 @@ export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
             {formatElapsed(elapsed)}
           </span>
         </div>
+
+        {queued && (
+          <p role="status" className="mt-4 rounded-xl bg-sun-soft px-3 py-2 text-sm text-[#8a5a12]">
+            {elapsedQueued > 60
+              ? "Still in line: every planner is busy or offline. Your trip starts as soon as one is free."
+              : "Your trip is next in line; planning starts as soon as a planner picks it up."}
+          </p>
+        )}
 
         <div className="mt-6 flex gap-3 rounded-2xl border border-line bg-card/80 p-4">
           <Quote className="mt-0.5 h-5 w-5 shrink-0 text-coral" />

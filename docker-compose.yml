@@ -47,6 +47,7 @@ services:
 
   api:
     <<: *app
+    restart: unless-stopped
     ports:
       - "8000:8000"
     depends_on:
@@ -66,11 +67,13 @@ services:
       dockerfile: docker/app/Dockerfile
       target: worker
     image: waypoint-worker
+    restart: unless-stopped
     command: ["procrastinate", "--app=backend.jobs.app.app", "worker", "--queues=trips", "--concurrency=1"]
     deploy:
       replicas: 2
     env_file: .env
     environment:
+      PLANNER_WARM_START: "true"
       ROUTER_SERVICE_URL: http://router:8080
     volumes:
       - ./data:/app/data:ro
@@ -90,6 +93,7 @@ services:
       dockerfile: docker/app/Dockerfile
       target: worker
     image: waypoint-worker
+    restart: unless-stopped
     command: ["sh", "-c", "exec procrastinate --app=backend.jobs.app.app worker --queues=builds --concurrency=$${BUILD_CONCURRENCY:-4}"]
     env_file: .env
     environment:
@@ -110,6 +114,7 @@ services:
       context: .
       dockerfile: docker/router/Dockerfile
     image: waypoint-router
+    restart: unless-stopped
     volumes:
       - ./data/raw:/data/raw:ro
       - ./data/osrm:/data/osrm
