@@ -128,6 +128,8 @@ async def test_the_catalog_finds_cities_by_name_and_country(
         us = (await http.get("/admin/catalog", params={"q": "port", "country": "us"})).json()
         assert {h["country"] for h in us} == {"US"} and len(us) == 2
         assert all(h["entry"] is None and h["loaded"] is False for h in hits)
+        countries = (await http.get("/admin/catalog/countries")).json()
+        assert countries == [{"country": "US", "cities": 2}, {"country": "PT", "cities": 1}]
     finally:
         with psycopg.connect(database_url, autocommit=True) as db:
             db.execute("DELETE FROM city_catalog")
