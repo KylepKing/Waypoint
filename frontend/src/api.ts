@@ -55,6 +55,7 @@ export interface TripView {
   id: string;
   status: TripStatus;
   request: string;
+  clarifications: { question: string; answer: string; at: string }[];
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -104,6 +105,17 @@ export async function createTrip(request: string, idempotencyKey: string): Promi
   if (!response.ok) {
     throw new ApiError(response.status, await errorText(response));
   }
+  return (await response.json()) as TripAccepted;
+}
+
+/** Answer the question a trip stopped at: the same trip is planned again with the answer. */
+export async function answerTrip(tripId: string, answer: string): Promise<TripAccepted> {
+  const response = await fetch(`/api/trips/${tripId}/answer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ answer }),
+  });
+  if (!response.ok) throw new ApiError(response.status, await errorText(response));
   return (await response.json()) as TripAccepted;
 }
 

@@ -26,6 +26,7 @@ from backend.api.schemas import (
     PlaceRef,
     RatesNote,
     TripAccepted,
+    TripAnswer,
     TripConstraintsView,
     TripCreate,
     TripDayView,
@@ -126,6 +127,55 @@ async def create_trip(
     return TripAccepted(trip_id=created.id, status=created.status)
 
 
+MAX_CLARIFICATIONS = 5  # each answer plans again, which spends model money
+
+
+@router.post("/trips/{trip_id}/answer", status_code=status.HTTP_202_ACCEPTED)
+async def answer_trip(trip_id: uuid.UUID, body: TripAnswer, session: Session) -> TripAccepted:
+    """Answer the question the planner stopped at: the same trip is queued again, and planned from
+    the request with the question and answer added. 409 if it isn't waiting for an answer."""
+    answer = " ".join(body.answer.split())
+    if not answer:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "the answer is empty")
+    # Guarded by the state it leaves, so a double submit queues one job.
+    asked = (
+        await session.execute(
+            text(
+                "UPDATE trips t SET status = 'queued', outcome = NULL, question = NULL,"
+                " started_at = NULL, finished_at = NULL,"
+                " clarifications = t.clarifications || jsonb_build_array(jsonb_build_object("
+                "  'question', old.question, 'answer', CAST(:answer AS text), 'at', now()))"
+                " FROM (SELECT id, question, finished_at FROM trips WHERE id = :id FOR UPDATE) old"
+                " WHERE t.id = old.id AND t.status = 'done' AND t.outcome = 'clarify'"
+                " AND jsonb_array_length(t.clarifications) < :most"
+                " RETURNING old.question, old.finished_at"
+            ),
+            {"id": trip_id, "answer": answer, "most": MAX_CLARIFICATIONS},
+        )
+    ).first()
+    if asked is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "this trip isn't waiting for an answer")
+    await session.commit()
+    try:
+        await jobs.configure_task(PLAN_TRIP, queue=TRIPS_QUEUE).defer_async(trip_id=str(trip_id))
+    except Exception:
+        logger.exception("could not queue trip %s", trip_id)
+        # Back to waiting for the answer, so it can be sent again.
+        await session.execute(
+            text(
+                "UPDATE trips SET status = 'done', outcome = 'clarify', question = :question,"
+                " finished_at = :finished, clarifications = clarifications - (-1)"
+                " WHERE id = :id AND status = 'queued'"
+            ),
+            {"id": trip_id, "question": asked.question, "finished": asked.finished_at},
+        )
+        await session.commit()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the job queue is unavailable"
+        ) from None
+    return TripAccepted(trip_id=trip_id, status="queued")
+
+
 @router.get("/trips/{trip_id}")
 async def get_trip(
     trip_id: uuid.UUID,
@@ -166,6 +216,7 @@ async def get_trip(
         id=trip.id,
         status=trip.status,
         request=trip.raw_request,
+        clarifications=trip.clarifications,
         created_at=trip.created_at,
         started_at=trip.started_at,
         finished_at=trip.finished_at,

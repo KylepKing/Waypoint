@@ -316,6 +316,10 @@ class Trip(Base):
     # Not in the spec: what the finished job produced, for GET /trips/{id}.
     outcome: Mapped[str | None] = mapped_column(Text)  # set when status is done
     question: Mapped[str | None] = mapped_column(Text)  # for outcome clarify
+    # Questions already answered, in order: [{"question", "answer", "at"}]. Read with the request.
+    clarifications: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb")
+    )
     explanation: Mapped[str | None] = mapped_column(Text)
     binding_constraint: Mapped[str | None] = mapped_column(Text)  # for outcome infeasible
     prompt_versions: Mapped[dict[str, str]] = mapped_column(

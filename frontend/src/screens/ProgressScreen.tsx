@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
   Building2,
@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { getTrip } from "../api";
+import { answerTrip, getTrip } from "../api";
 import { useTripEvents, type EventType, type TripEvent } from "../useTripEvents";
 
 type StageKey = Exclude<EventType, "degraded" | "failed">;
@@ -38,13 +38,15 @@ interface Props {
 }
 
 export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
-  const { events, end, connected } = useTripEvents(tripId);
+  const [round, setRound] = useState(0); // answers given on this page
+  const { events, end, connected } = useTripEvents(tripId, round);
   // The trip itself: its text now, its start time once the first stage arrives (the worker has
   // picked it up; fetched while queued, it has none, and the timer needs it), its outcome (question,
   // failure) once the stream ends.
-  const started = events.length > 0;
+  const current = end === null ? sinceLastQuestion(events) : events;
+  const started = current.length > 0;
   const trip = useQuery({
-    queryKey: ["trip", tripId, started, end?.status],
+    queryKey: ["trip", tripId, round, started, end?.status],
     queryFn: () => getTrip(tripId),
     // While it waits in line, check every few seconds for a planner picking it up.
     refetchInterval: (q) => (q.state.data?.status === "queued" ? 3000 : false),
@@ -54,8 +56,9 @@ export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
   const request = trip.data?.request ?? "";
   const edit = () => onEdit(request);
   const elapsed = useElapsed(trip.data?.started_at ?? null, trip.data?.finished_at ?? null);
-  const elapsedQueued = useElapsed(queued ? (trip.data?.created_at ?? null) : null, null);
-  const stages = stageStatuses(events, end !== null || queued);
+  const waitingSince = trip.data?.clarifications.at(-1)?.at ?? trip.data?.created_at ?? null;
+  const elapsedQueued = useElapsed(queued ? waitingSince : null, null);
+  const stages = stageStatuses(current, end !== null || queued);
   const feed = useRef<HTMLDivElement>(null);
   useEffect(() => {
     feed.current?.scrollTo({ top: feed.current.scrollHeight }); // returns a Promise in new browsers
@@ -70,7 +73,9 @@ export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
               Trip <span className="text-ink">{tripId.slice(0, 8)}</span>
             </p>
             <h2 className="mt-1 font-display text-4xl font-medium tracking-tight sm:text-5xl">
-              {queued ? (
+              {end?.outcome === "clarify" ? (
+                "One question first."
+              ) : queued ? (
                 <>
                   Waiting for a planner<span className="animate-pulse">…</span>
                 </>
@@ -98,7 +103,14 @@ export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
 
         <div className="mt-6 flex gap-3 rounded-2xl border border-line bg-card/80 p-4">
           <Quote className="mt-0.5 h-5 w-5 shrink-0 text-coral" />
-          <p className="font-display text-lg leading-snug text-ink-2">{request || "…"}</p>
+          <div className="min-w-0">
+            <p className="font-display text-lg leading-snug text-ink-2">{request || "…"}</p>
+            {trip.data?.clarifications.map((c) => (
+              <p key={c.at} className="mt-2 text-sm text-ink-2">
+                <span className="text-muted">{c.question}</span> <span className="font-medium">{c.answer}</span>
+              </p>
+            ))}
+          </div>
         </div>
 
         <div className="mt-8 grid gap-6 lg:grid-cols-[1fr_1.05fr]">
@@ -142,7 +154,16 @@ export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
               </div>
             </div>
 
-            {end !== null && <Finished end={end} trip={trip.data} loading={trip.isFetching} onOpen={onOpen} onEdit={edit} />}
+            {end !== null && (
+              <Finished
+                end={end}
+                trip={trip.data}
+                loading={trip.isFetching}
+                onOpen={onOpen}
+                onEdit={edit}
+                onAnswered={() => setRound((r) => r + 1)}
+              />
+            )}
           </div>
         </div>
       </section>
@@ -156,26 +177,23 @@ function Finished({
   loading,
   onOpen,
   onEdit,
+  onAnswered,
 }: {
   end: NonNullable<ReturnType<typeof useTripEvents>["end"]>;
   trip: Awaited<ReturnType<typeof getTrip>> | undefined;
   loading: boolean;
   onOpen: () => void;
   onEdit: () => void;
+  onAnswered: () => void;
 }) {
   if (end.outcome === "clarify") {
     return (
-      <div className="rounded-[22px] border border-sun bg-sun-soft p-4">
-        <p className="flex items-start gap-2 text-sm text-ink">
-          <MessageCircleQuestion className="mt-0.5 h-4 w-4 shrink-0 text-[#8a5a12]" />
-          <span>
-            <span className="font-semibold">One question first.</span> {loading ? "…" : trip?.question}
-          </span>
-        </p>
-        <button onClick={onEdit} className="mt-3 rounded-full bg-ink px-4 py-2 text-sm font-medium text-card hover:bg-ink-2">
-          Add it to my request
-        </button>
-      </div>
+      <Question
+        tripId={trip?.id}
+        question={loading ? null : (trip?.question ?? null)}
+        onAnswered={onAnswered}
+        onEdit={onEdit}
+      />
     );
   }
   if (end.status !== "done" || end.outcome === "unsupported_city") {
@@ -213,6 +231,72 @@ function Finished({
       </button>
     </div>
   );
+}
+
+/** The planner's question, answered right here: the same trip carries on with the answer. */
+function Question({
+  tripId,
+  question,
+  onAnswered,
+  onEdit,
+}: {
+  tripId: string | undefined;
+  question: string | null;
+  onAnswered: () => void;
+  onEdit: () => void;
+}) {
+  const [answer, setAnswer] = useState("");
+  const send = useMutation({
+    mutationFn: () => answerTrip(tripId ?? "", answer.trim()),
+    onSuccess: onAnswered,
+  });
+  const ready = answer.trim() !== "" && tripId !== undefined && !send.isPending;
+  return (
+    <form
+      className="rounded-[22px] border border-sun bg-sun-soft p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready) send.mutate();
+      }}
+    >
+      <label htmlFor="trip-answer" className="flex items-start gap-2 text-sm font-medium text-ink">
+        <MessageCircleQuestion className="mt-0.5 h-4 w-4 shrink-0 text-[#8a5a12]" />
+        {question ?? "…"}
+      </label>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <input
+          id="trip-answer"
+          autoFocus
+          value={answer}
+          maxLength={1000}
+          onChange={(e) => setAnswer(e.target.value)}
+          placeholder="Type your answer"
+          className="min-w-0 flex-1 rounded-full border border-line bg-card px-4 py-2 text-sm focus:border-ink focus:outline-none"
+        />
+        <button
+          type="submit"
+          disabled={!ready}
+          className="rounded-full bg-ink px-4 py-2 text-sm font-medium text-card hover:bg-ink-2 disabled:opacity-40"
+        >
+          {send.isPending ? "Sending…" : "Send answer"}
+        </button>
+      </div>
+      {send.isError && (
+        <p role="alert" className="mt-2 text-sm text-coral">
+          {send.error.message}
+        </p>
+      )}
+      <button type="button" onClick={onEdit} className="mt-2 text-xs text-muted underline hover:text-ink">
+        Rewrite the whole request instead
+      </button>
+    </form>
+  );
+}
+
+/** A trip planned again after an answer starts its stages over: only what came after the question. */
+function sinceLastQuestion(events: TripEvent[]): TripEvent[] {
+  const asked = events.map((e) => e.type === "parsed" && e.detail.startsWith("needs clarification")).lastIndexOf(true);
+  return events.slice(asked + 1);
 }
 
 function StageRow({

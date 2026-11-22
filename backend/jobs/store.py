@@ -26,10 +26,19 @@ def start(conn: psycopg.Connection[Any], trip_id: str) -> str | None:
     with conn.transaction():
         row = conn.execute(
             "UPDATE trips SET status = 'running', attempts = attempts + 1, started_at = now()"
-            " WHERE id = %s AND status IN ('queued', 'running') RETURNING raw_request",
+            " WHERE id = %s AND status IN ('queued', 'running')"
+            " RETURNING raw_request, clarifications",
             (trip_id,),
         ).fetchone()
-    return None if row is None else str(row[0])
+    return None if row is None else full_request(str(row[0]), row[1])
+
+
+def full_request(request: str, clarifications: Sequence[dict[str, str]]) -> str:
+    """The request with each question asked since and its answer, as the planner reads it."""
+    parts = [request]
+    for c in clarifications:
+        parts.append(f"You asked: {c['question']}\nThe traveler answered: {c['answer']}")
+    return "\n\n".join(parts)
 
 
 def home_currency(conn: psycopg.Connection[Any], trip_id: str) -> str | None:
@@ -105,6 +114,8 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
         if updated is None:
             return False
         if (c := outcome.constraints) is not None:
+            # An earlier run that stopped at a question can have saved what it understood.
+            conn.execute("DELETE FROM trip_constraints WHERE trip_id = %s", (trip_id,))
             conn.execute(
                 "INSERT INTO trip_constraints (trip_id, start_date, nights, travelers,"
                 " budget_minor, budget_currency, day_start, day_end, interests, lodging_prefs,"
