@@ -31,7 +31,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
@@ -80,17 +80,37 @@ def fetch(url: str, path: Path) -> date | None:
         return None
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
-    with httpx.stream("GET", url, follow_redirects=True, timeout=120) as response:
-        response.raise_for_status()
-        modified = response.headers.get("last-modified")
-        with part.open("wb") as out:
-            for chunk in response.iter_bytes(1 << 20):
-                out.write(chunk)
+    for candidate in [url, *dated_extracts(url)]:
+        with httpx.stream("GET", candidate, follow_redirects=True, timeout=120) as response:
+            if response.status_code == 404 and (candidate != url or dated_extracts(url)):
+                continue  # Geofabrik's "latest" can point at a day not yet published
+            response.raise_for_status()
+            modified = response.headers.get("last-modified")
+            with part.open("wb") as out:
+                for chunk in response.iter_bytes(1 << 20):
+                    out.write(chunk)
+            url = candidate
+            break
+    else:
+        raise StepFailed(f"no download for {url}, nor a dated copy from the past week")
     part.replace(path)
     built = parsedate_to_datetime(modified).date() if modified else None
     with (RAW_DATA / "SNAPSHOT.md").open("a", encoding="utf-8") as log:  # as add_city.sh logs it
         log.write(f"| `{path.name}` | {url} | {path.stat().st_size} | {built or 'unknown'} | |\n")
     return built
+
+
+DATED_DAYS = 7
+
+
+def dated_extracts(url: str, today: date | None = None) -> list[str]:
+    """For Geofabrik's `<region>-latest.osm.pbf`, its dated copies (`<region>-YYMMDD.osm.pbf`)
+    from the past week, newest first: "latest" sometimes redirects to a day not yet published."""
+    if "geofabrik.de" not in url or not url.endswith("-latest.osm.pbf"):
+        return []
+    day = today or datetime.now(UTC).date()
+    stem = url.removesuffix("-latest.osm.pbf")
+    return [f"{stem}-{(day - timedelta(days=n)):%y%m%d}.osm.pbf" for n in range(1, DATED_DAYS + 1)]
 
 
 def define_from_catalog(conn: psycopg.Connection[Any], geonames_id: int) -> str:
