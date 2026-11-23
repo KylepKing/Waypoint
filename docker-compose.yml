@@ -50,6 +50,10 @@ services:
     restart: unless-stopped
     ports:
       - "8000:8000"
+    volumes:
+      # Read-only, for the dev portal's disk and evaluation pages.
+      - ./data:/app/data:ro
+      - ./eval/results:/app/eval/results:ro
     depends_on:
       db:
         condition: service_healthy
