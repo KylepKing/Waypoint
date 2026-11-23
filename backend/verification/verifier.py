@@ -18,11 +18,17 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import date
+from typing import Any
+
+import psycopg
+from psycopg.types.json import Jsonb
 
 from backend.breaker import CircuitBreaker
 from backend.config import get_settings
+from backend.llm.extraction import Finding
 from backend.llm.gateway import BudgetExceeded, ChatClient, Ledger
 from backend.verification.providers.base import (
     Evidence,
@@ -134,6 +140,79 @@ class EvidenceCache:
     def put(self, key: tuple[str, str, date], evidence: list[Evidence]) -> None:
         with self._lock:
             self._entries[key] = (self.clock(), evidence)
+
+
+@dataclass
+class SharedEvidenceCache(EvidenceCache):
+    """The in-memory cache backed by Postgres (`evidence_cache`, decision 13 finding 3), so every
+    worker process and restart shares what was found: a popular city's stops aren't looked up
+    again by each worker. Memory answers first; the database fills it; a write goes to both.
+    A database problem only costs the sharing, never the trip."""
+
+    connect: Callable[[], AbstractContextManager[psycopg.Connection[Any]]] | None = None
+
+    def get(self, key: tuple[str, str, date]) -> list[Evidence] | None:
+        hit = super().get(key)
+        if hit is not None or self.connect is None:
+            return hit
+        provider, place_id, on = key
+        try:
+            with self.connect() as conn:
+                row = conn.execute(
+                    "SELECT evidence FROM evidence_cache WHERE provider = %s AND place_id = %s"
+                    " AND on_date = %s AND cached_at > now() - make_interval(secs => %s)",
+                    (provider, place_id, on, self.ttl_seconds),
+                ).fetchone()
+        except psycopg.Error:
+            logger.warning("evidence cache read failed", exc_info=True)
+            return None
+        if row is None:
+            return None
+        try:
+            evidence = [_evidence(item) for item in row[0]]
+        except (KeyError, TypeError, ValueError):
+            return None  # an older shape: look it up again
+        super().put(key, evidence)
+        return evidence
+
+    def put(self, key: tuple[str, str, date], evidence: list[Evidence]) -> None:
+        super().put(key, evidence)
+        if self.connect is None:
+            return
+        provider, place_id, on = key
+        try:
+            with self.connect() as conn:
+                conn.execute(
+                    "INSERT INTO evidence_cache (provider, place_id, on_date, evidence)"
+                    " VALUES (%s, %s, %s, %s) ON CONFLICT (provider, place_id, on_date)"
+                    " DO UPDATE SET evidence = EXCLUDED.evidence, cached_at = now()",
+                    (provider, place_id, on, Jsonb([_plain(e) for e in evidence])),
+                )
+                conn.commit()
+        except psycopg.Error:
+            logger.warning("evidence cache write failed", exc_info=True)
+
+
+def _plain(e: Evidence) -> dict[str, Any]:
+    return {
+        "place_id": e.place_id,
+        "finding": e.finding.model_dump(mode="json"),
+        "source_url": e.source_url,
+        "source_domain": e.source_domain,
+        "source_kind": e.source_kind,
+        "provider": e.provider,
+    }
+
+
+def _evidence(item: dict[str, Any]) -> Evidence:
+    return Evidence(
+        place_id=item["place_id"],
+        finding=Finding.model_validate(item["finding"]),
+        source_url=item["source_url"],
+        source_domain=item["source_domain"],
+        source_kind=item["source_kind"],
+        provider=item["provider"],
+    )
 
 
 def provider_from_settings(llm: ChatClient) -> VerificationProvider:

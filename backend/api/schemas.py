@@ -2,9 +2,10 @@
 
 import uuid
 from datetime import date, datetime, time
-from typing import Literal
+from decimal import Decimal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 TripStatus = Literal["queued", "running", "done", "failed"]
 
@@ -15,8 +16,53 @@ class HealthResponse(BaseModel):
     schema_revision: str | None = None
 
 
+class CardCity(BaseModel):
+    geonames_id: int  # a city of the catalogue (GET /places/search)
+    nights: int | None = Field(default=None, ge=1, le=14)  # None: shared out by the planner
+
+
+class SuggestMore(BaseModel):
+    min: int = Field(ge=1, le=4)
+    max: int = Field(ge=1, le=4)
+
+    @model_validator(mode="after")
+    def _order(self) -> "SuggestMore":
+        if self.min > self.max:
+            raise ValueError("suggest_more.min must not exceed max")
+        return self
+
+
+class TripCard(BaseModel):
+    """The trip card (decision 13): the destination picked from the catalogue, and the basics."""
+
+    country: str = Field(min_length=2, max_length=2)  # ISO 3166-1 alpha-2
+    cities: list[CardCity] = Field(min_length=1, max_length=5)
+    suggest_more: SuggestMore | None = None  # cities for Waypoint to suggest
+    start_date: date
+    nights: int = Field(ge=1, le=21)
+    travelers: int = Field(default=1, ge=1, le=12)
+    budget_amount: Decimal | None = Field(default=None, ge=0)
+    budget_currency: str | None = Field(default=None, min_length=3, max_length=3)
+    budget_per: Literal["total", "person"] = "total"
+    interests: list[str] = Field(default=[], max_length=20)
+    notes: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def _fits(self) -> "TripCard":
+        given = sum(c.nights or 0 for c in self.cities)
+        if given > self.nights:
+            raise ValueError(f"the cities' nights ({given}) exceed the trip's {self.nights}")
+        more = self.suggest_more.min if self.suggest_more else 0
+        if len(self.cities) + more > 5:
+            raise ValueError("a trip has at most 5 cities")
+        if len({c.geonames_id for c in self.cities}) != len(self.cities):
+            raise ValueError("a city is listed twice")
+        return self
+
+
 class TripCreate(BaseModel):
-    request: str = Field(min_length=1, max_length=2000, description="The trip, in plain words")
+    request: str = Field(default="", max_length=2000, description="The trip, in plain words")
+    card: TripCard | None = None  # the trip card's fields; then `request` is optional
     home_currency: str | None = Field(
         default=None,
         pattern="^[A-Z]{3}$",
@@ -49,7 +95,15 @@ class RatesNote(BaseModel):
 
 
 class TripAnswer(BaseModel):
-    answer: str = Field(min_length=1, max_length=1000, description="The answer, in plain words")
+    answer: str = Field(default="", max_length=1000, description="The answer, in plain words")
+    # Suggested cities the traveler chose (decision 13), for a trip waiting at "suggest".
+    choices: list[CardCity] = Field(default=[], max_length=4)
+
+    @model_validator(mode="after")
+    def _something(self) -> "TripAnswer":
+        if not self.answer.strip() and not self.choices:
+            raise ValueError("send an answer or choices")
+        return self
 
 
 class Clarification(BaseModel):
@@ -108,6 +162,7 @@ class TripStopView(BaseModel):
 
 class TripDayView(BaseModel):
     date: date
+    leg_sequence: int | None = None  # which leg (city) the day belongs to (decision 13)
     hotel: PlaceRef | None
     stops: list[TripStopView]
     hotel_price_per_night: MoneyView | None = None  # per room, in the hotel's currency, when known
@@ -118,6 +173,67 @@ class CityRef(BaseModel):
     name: str
     currency: str  # ISO 4217: what its places' prices are in
     snapshot_date: date
+
+
+class LegView(BaseModel):
+    """One city of the trip (decision 13). A one-city trip has one."""
+
+    sequence: int
+    name: str  # as the traveler gave it
+    city: CityRef | None  # once resolved
+    start_date: date
+    nights: int
+    mode: Literal["full", "degraded", "basic"]
+    walking_times: Literal["real", "estimated"] | None
+    fallbacks: list[str]
+    budget: MoneyView | None  # its share of the trip budget
+    note: str | None  # a basic itinerary, when the leg couldn't be planned
+
+
+class TransferView(BaseModel):
+    """Getting from one city to the next: an estimate, never a booking."""
+
+    from_sequence: int
+    to_sequence: int
+    from_name: str
+    to_name: str
+    date: date
+    mode: str  # rail, bus, car, ferry, flight
+    depart: time  # local clock time where it leaves
+    arrive: time  # local clock time where it arrives
+    minutes: int  # door to door
+    distance_km: float
+    price: MoneyView | None  # per traveler
+    estimated: bool
+
+
+class SuggestionTravel(BaseModel):
+    mode: str | None
+    minutes: int | None
+    from_name: str
+    price: MoneyView | None  # per traveler, estimated
+
+
+class SuggestionView(BaseModel):
+    geonames_id: int
+    name: str
+    region: str | None
+    country: str | None
+    reasons: str
+    nights: int  # suggested
+    travel: SuggestionTravel | None
+    day_trip_from: str | None  # close enough to visit from that city instead
+    loaded: bool  # already mapped: planning it needs no build
+    matched: list[str]  # the traveler's interests it matches
+    sources: list[str]
+
+
+class SuggestionsView(BaseModel):
+    country: str | None
+    nights_left: int
+    min: int
+    max: int
+    cities: list[SuggestionView]
 
 
 class TripView(BaseModel):
@@ -131,7 +247,7 @@ class TripView(BaseModel):
     started_at: datetime | None
     finished_at: datetime | None
     # Set once the job is done or failed:
-    outcome: Literal["planned", "infeasible", "clarify", "unsupported_city"] | None
+    outcome: Literal["planned", "infeasible", "clarify", "suggest", "unsupported_city"] | None
     mode: Literal["full", "degraded", "basic"]
     failure_reason: str | None
     home_currency: str | None  # the traveler's own (ISO 4217), when known
@@ -148,4 +264,8 @@ class TripView(BaseModel):
     city: CityRef | None
     constraints: TripConstraintsView | None
     days: list[TripDayView]
+    legs: list[LegView] = []  # every city in order (decision 13); a one-city trip has one
+    transfers: list[TransferView] = []
+    suggestions: SuggestionsView | None = None  # for outcome "suggest"
+    card: dict[str, Any] | None = None  # the trip card's fields, when it came from the card
     last_event_seq: int  # resume the event stream after this with Last-Event-ID

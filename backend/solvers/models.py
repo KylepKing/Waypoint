@@ -107,12 +107,17 @@ class TripSpec:
     # ISO 4217 of the budget and every price handed to the solvers: one currency, converted
     # before solving. None when nothing is priced.
     currency: str | None = None
+    # A different window for some dates (decision 13): a multi-city trip's arrival day starts once
+    # the traveler reaches the hotel. Every other date uses day_start..day_end.
+    day_windows: Mapping[date, tuple[Minutes, Minutes]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.dates:
             raise ValueError("a trip needs at least one day")
         if not 0 <= self.day_start < self.day_end <= 24 * 60:
             raise ValueError("day_start must come before day_end, within one day")
+        if any(not 0 <= a <= b <= 24 * 60 for a, b in self.day_windows.values()):
+            raise ValueError("a date's window must start before it ends, within one day")
         if self.travelers < 1:
             raise ValueError("travelers must be at least 1")
         slots = sorted(self.meals, key=lambda m: m.start)
@@ -124,6 +129,10 @@ class TripSpec:
     @property
     def nights(self) -> int:
         return len(self.dates)
+
+    def window(self, day: date) -> tuple[Minutes, Minutes]:
+        """When the traveler is out on `day`: its own window, else the trip's."""
+        return self.day_windows.get(day, (self.day_start, self.day_end))
 
 
 DropReason = Literal["closed", "no_room", "unreachable", "over_budget"]

@@ -14,7 +14,7 @@ import dataclasses
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import date, time, timedelta
 from typing import Any
 
 from backend.harness.constraints import TripConstraints
@@ -55,6 +55,8 @@ class TripState:
     rates: RateTable | None = None  # exchange rates, when available (decision 9)
     # Runs before every solve: the verification stage (backend/harness/verify.py), when wired.
     before_solve: Callable[["TripState"], object] | None = None
+    # Dates with their own window (decision 13): a multi-city leg's arrival day.
+    day_windows: dict[date, tuple[time, time]] = field(default_factory=dict)
 
     def add(self, hits: Sequence[PlaceHit]) -> None:
         for hit in hits:
@@ -256,6 +258,7 @@ def solve_itinerary(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
         prices_in=state.currency,
         rates=state.rates,
         must_include=frozenset(state.must_include),
+        day_windows=tuple((d, a, b) for d, (a, b) in sorted(state.day_windows.items())),
     )
     solver_input = build(
         state.repo, request, stops, list(state.hotels.values()), state.ensure_travel_times

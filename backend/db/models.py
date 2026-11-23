@@ -294,7 +294,8 @@ class Trip(Base):
         CheckConstraint(one_of("status", "queued", "running", "done", "failed"), "status"),
         CheckConstraint(one_of("mode", "full", "degraded", "basic"), "mode"),
         CheckConstraint(
-            one_of("outcome", "planned", "infeasible", "clarify", "unsupported_city"), "outcome"
+            one_of("outcome", "planned", "infeasible", "clarify", "suggest", "unsupported_city"),
+            "outcome",
         ),
         CheckConstraint(
             "walking_times IS NULL OR " + one_of("walking_times", "real", "estimated"),
@@ -336,6 +337,13 @@ class Trip(Base):
     # Not in the spec (decision 8): whether the plan's walking times are real or estimates (OSRM
     # down, or a city built on demand with no walking graph). NULL without a solved plan.
     walking_times: Mapped[str | None] = mapped_column(Text)
+    # Not in the spec (decision 13): the trip card's structured fields, when the trip came from it
+    # (country, cities by catalogue id with nights, dates, travelers, budget, interests, notes).
+    card: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Cities the traveler wants suggested ({"min", "max", "nights"}), and the suggestions they
+    # accepted ([{"geonames_id", "nights"}]), for outcome "suggest".
+    open_slots: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    chosen: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -396,6 +404,7 @@ class TripDay(Base):
     trip_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("trips.id", ondelete="CASCADE"))
     day_date: Mapped[date] = mapped_column(Date)
     hotel_place_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("places.id"))
+    leg_sequence: Mapped[int | None] = mapped_column(Integer)  # its trip_legs row (decision 13)
 
 
 class TripStop(Base):
@@ -655,3 +664,130 @@ class BuildEvent(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     stage: Mapped[str] = mapped_column(Text)
     detail: Mapped[str] = mapped_column(Text)
+
+
+# --- multi-city trips (decision 13) ---
+
+
+class TripLeg(Base):
+    """Not in the spec (decision 13): one city of a trip, in order. A single-city trip has one."""
+
+    __tablename__ = "trip_legs"
+    __table_args__ = (
+        UniqueConstraint("trip_id", "sequence"),
+        CheckConstraint(one_of("mode", "full", "degraded", "basic"), "mode"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    trip_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("trips.id", ondelete="CASCADE"), index=True
+    )
+    sequence: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(Text)  # the city as the traveler gave it
+    city_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("cities.id"))  # once resolved
+    start_date: Mapped[date] = mapped_column(Date)
+    nights: Mapped[int] = mapped_column(Integer)
+    budget_minor: Mapped[int | None] = mapped_column(BigInteger)  # its share of the trip budget
+    budget_currency: Mapped[str | None] = mapped_column(Text)
+    hotel_place_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("places.id"))
+    mode: Mapped[str] = mapped_column(Text, server_default="full")
+    walking_times: Mapped[str | None] = mapped_column(Text)
+    fallbacks: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    note: Mapped[str | None] = mapped_column(Text)  # a basic itinerary, when the leg fell back
+
+
+class TripTransfer(Base):
+    """Not in the spec (decision 13): getting from one leg's city to the next. An estimate, never
+    a booking; times are local clock times in each city."""
+
+    __tablename__ = "trip_transfers"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    trip_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("trips.id", ondelete="CASCADE"), index=True
+    )
+    from_sequence: Mapped[int] = mapped_column(Integer)
+    to_sequence: Mapped[int] = mapped_column(Integer)
+    travel_date: Mapped[date] = mapped_column(Date)
+    mode: Mapped[str] = mapped_column(Text)  # rail, bus, car, ferry, flight
+    depart: Mapped[time] = mapped_column(Time)
+    arrive: Mapped[time] = mapped_column(Time)
+    minutes: Mapped[int] = mapped_column(Integer)
+    distance_km: Mapped[float] = mapped_column(Float)
+    price_minor: Mapped[int | None] = mapped_column(BigInteger)  # per traveler
+    price_currency: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text)
+    estimated: Mapped[bool] = mapped_column(server_default="true")
+
+
+class TripSuggestion(Base):
+    """Not in the spec (decision 13): a city suggested for a trip's open slots, accepted or not."""
+
+    __tablename__ = "trip_suggestions"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    trip_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("trips.id", ondelete="CASCADE"), index=True
+    )
+    round: Mapped[int] = mapped_column(Integer, server_default="1")
+    geonames_id: Mapped[int] = mapped_column(BigInteger)
+    name: Mapped[str] = mapped_column(Text)
+    score: Mapped[float] = mapped_column(Float)
+    parts: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    reasons: Mapped[str | None] = mapped_column(Text)
+    nights: Mapped[int] = mapped_column(Integer)
+    travel: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    accepted: Mapped[bool] = mapped_column(server_default="false")
+
+
+class CountryResearch(Base):
+    """Not in the spec (decision 13): the cities travel guides recommend in a country, from
+    Wikivoyage and Wikidata, kept so suggestions and the trip card's notable cities are cheap."""
+
+    __tablename__ = "country_research"
+
+    country: Mapped[str] = mapped_column(Text, primary_key=True)  # ISO 3166-1 alpha-2
+    geonames_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    name: Mapped[str] = mapped_column(Text)
+    wikivoyage_title: Mapped[str | None] = mapped_column(Text)
+    listed_as: Mapped[str] = mapped_column(Text)  # city, other_destination
+    rank: Mapped[int] = mapped_column(Integer)  # order in its list
+    sitelinks: Mapped[int | None] = mapped_column(Integer)  # Wikipedia languages: notability
+    lead: Mapped[str | None] = mapped_column(Text)  # the article's opening paragraph
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(768))
+    sources: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class TransferEstimate(Base):
+    """Not in the spec (decision 13): a transfer between two places, kept as research."""
+
+    __tablename__ = "transfer_estimates"
+    __table_args__ = (UniqueConstraint("origin", "destination", "mode"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    origin: Mapped[str] = mapped_column(Text)  # a city key: slug or "geonames:<id>"
+    destination: Mapped[str] = mapped_column(Text)
+    mode: Mapped[str] = mapped_column(Text)
+    minutes: Mapped[int] = mapped_column(Integer)
+    distance_km: Mapped[float] = mapped_column(Float)
+    price_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    source: Mapped[str] = mapped_column(Text)
+    confirmed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EvidenceCacheEntry(Base):
+    """Not in the spec (decision 13, finding 3): verification evidence shared by every worker and
+    kept across restarts, by provider, place and date, until it expires."""
+
+    __tablename__ = "evidence_cache"
+
+    provider: Mapped[str] = mapped_column(Text, primary_key=True)
+    place_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    on_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    cached_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
