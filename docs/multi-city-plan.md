@@ -38,7 +38,10 @@ reading the code.
 ### A2. How a multi-city trip runs
 
 ```
-parse ─▶ resolve every leg's city ─▶ estimate transfers ─▶ share out budget and time
+parse ─▶ [open slots?] suggest cities, traveler picks ─▶ (no city is built before this)
+            (A15: city-level research only, seconds)
+
+      ─▶ resolve every leg's city ─▶ estimate transfers ─▶ share out budget and time
             (built on demand,           (between each pair)      (per leg)
              in parallel)
       ─▶ plan each leg  ─────────────────────────────────▶ join ─▶ explain the whole trip
@@ -46,8 +49,8 @@ parse ─▶ resolve every leg's city ─▶ estimate transfers ─▶ share out
           on that leg's dates, window and budget)            transfers on changeover days)
 ```
 
-A single-city trip goes through the same steps: one leg, no transfers, the whole budget to its one
-leg.
+A single-city trip goes through the same steps: one leg, no open slots, no transfers, the whole
+budget to its one leg.
 
 ### A3. Data model
 
@@ -77,6 +80,10 @@ New tables and columns. Migration with backfill: every existing trip gets one le
   given and only reads the free text for interests, places to include or avoid, and limits. That
   removes the clarifying questions for the basics, and the parse call gets smaller and could run on
   the cheap model (B2, finding 2).
+- **Open slots.** A traveler may know some cities but not all: "Tokyo and Osaka, plus two or three
+  more, 10 nights". Parse v5 gives the fixed legs plus `open_slots: {min: 2, max: 3}` and the
+  nights left for them. The trip card has the same thing as a control ("Suggest more cities: 2–3").
+  Open slots lead to the suggestion step (A15), never to a city build.
 - **Free-text requests still work.** "Four nights in Lisbon then three in Porto" goes through parse
   v5 as now. Answers to clarifying questions keep being added to the request, as #63 built.
 - **Prompt change process:** v5 is added beside v4, both run over the 30 cases plus the new
@@ -231,11 +238,111 @@ Short PRs against main, each shippable, none stacked. Steps 1 to 3 change no beh
    recovery.
 6. **Parse v5:** legs and the nights-split question. One capped paid evaluation run on the 30 cases
    plus the new multi-city ones, asked first.
-7. **API and screens:** legs and transfers in `TripView`, progress by leg, result tabs by leg,
+7. **Suggesting cities (A15)**, in two PRs:
+   - the country research cache and the scoring, no model and no screens, tested against the
+     suggestion evaluation cases
+   - the `suggest` outcome, answers with choices, and the suggestion cards on the planning page and
+     the trip card
+8. **API and screens:** legs and transfers in `TripView`, progress by leg, result tabs by leg,
    transfer cards.
-8. **The trip card** (places search API, the card, structured requests).
-9. **Checker and multi-city evaluation cases**, then the flag turns on by default.
-10. **Later:** transfer sources v2, then decision 10's country and region "broad plan" step.
+9. **The trip card** (places search API, the card, structured requests).
+10. **Checker and multi-city evaluation cases**, then the flag turns on by default.
+11. **Later:** transfer sources v2, then decision 10's country and region "broad plan" step. It is
+    the suggestion step with every slot open, so A15 builds most of it.
+
+### A15. Suggesting cities the traveler hasn't picked
+
+"I want Tokyo and Osaka, and two or three more, I don't know which." Waypoint should suggest the
+others, explain why, and let the traveler choose, **without building any suggested city**. A city
+is only built once it's accepted into the plan. Building a city takes minutes and planning one costs
+cents; suggesting five should take seconds and cost about a cent.
+
+**What a suggestion is built from: city-level facts only, never place data.**
+
+| Signal | Source | Cost |
+|---|---|---|
+| Which cities exist, where, how big | The catalogue (GeoNames cities1000, already loaded: 172,063 places) | Free, local |
+| How well known each is | Wikidata sitelink count (the notability column, B3) | One fetch per country, kept |
+| Whether travelers go there, and why | Wikivoyage: the country and region pages' "Cities" and "Other destinations" lists, and each candidate city's lead paragraph and "Understand" section | A few API calls per country, kept |
+| How well it fits the traveler | The lead paragraph embedded with the local model (bge-base, as places are), compared with the traveler's interests | Free, local |
+| How it fits the route | Distance and the transfer estimate (A8, distance model) from the fixed cities | Free, local |
+| What we already know | Whether it's loaded, and whether past trips went there | Free, local |
+
+The country facts go in a **`country_research`** table: country, catalogue city, Wikivoyage title,
+how Wikivoyage lists it (city, other destination, in an itinerary), lead paragraph, its embedding,
+sources, fetched date, expiry. This is decision 10's "internal list per country". The first Japan
+request fetches it (about 10 to 20 seconds); later ones read it.
+
+**Scoring, deterministic and explainable:**
+
+```
+score = notability × interest fit × route fit × listed-by-Wikivoyage bonus
+route fit = how little the city adds to the trip's travel, given the fixed cities and the nights
+```
+
+- Only places in the catalogue and in the right country can be suggested, so a made-up city is
+  impossible by construction.
+- The route rule prefers cities near the fixed ones or between them: Kyoto and Nara sit between
+  Tokyo and Osaka; Sapporo is a flight away. A far city can still be suggested when it scores high
+  on interests, with its travel cost shown.
+- Diversity: at most one suggestion within about 40 km of another, so the list isn't five Osaka
+  suburbs.
+- Day trips: a city within about an hour of a fixed one is offered as a day trip from it, as well
+  as a leg of its own (Nara from Osaka). A day trip is planned inside the existing leg once accepted,
+  so it needs no new hotel.
+
+**One cheap model call writes the reasons.** It gets the top 8 candidates with their facts (lead
+paragraph, distance, transfer estimate, matched interests) and returns, per city, one or two
+sentences and suggested nights, as structured output. It may only reorder or drop the candidates it
+was given; a name not on the list is discarded. Without the call (it failed, or the trip's cap),
+the cards show the facts without the prose. Cost: about $0.003–0.01.
+
+**The feedback step: a new outcome, `suggest`**, beside `clarify`, using the answer flow #63
+built:
+
+1. The trip stops at the suggestion step, with an event carrying the cards.
+2. The planning page shows them: "You have 4 nights left for 2–3 more cities." Each card shows:
+   - the city, with why it fits ("Kyoto: temples and gardens, matches *temples*")
+   - suggested nights, and how you'd get there ("2 h 15 by train from Tokyo, estimated")
+   - "Already loaded" or "Needs mapping, about 5 minutes"
+   - its sources
+3. The traveler taps cards to add them, as with the trip card's city tags. They can also search for
+   any other city, or choose "Let Waypoint choose" (take the top suggestions).
+4. The answer goes to `POST /trips/{id}/answer` with **choices** (catalogue ids and nights) as well
+   as optional text, so it's structured, not reparsed.
+5. The order of the legs is chosen to keep travel short (the cities are few, so every order can be
+   tried) and shown before planning, so the traveler can change it.
+6. Only now are the accepted cities built and planned (A5). The cities not chosen stay in
+   `trip_suggestions` with their scores, for evaluation and for learning which suggestions people
+   keep.
+
+**On the trip card,** the same cards appear before planning even starts: the traveler picks Japan,
+ticks Tokyo and Osaka, sets "Suggest 2–3 more", and the suggestions load into the card as extra
+city tags marked "suggested". Ticking one makes it part of the trip, as the + tag does.
+
+**Data model additions:**
+- `country_research` (above)
+- `trip_suggestions`: trip, round, catalogue city, score parts, reasons, suggested nights, whether
+  accepted
+- `trips.open_slots`: min, max, nights
+
+**Evaluation:**
+- Suggestion cases with sensible answers. Japan, from Tokyo and Osaka with "temples, food": Kyoto,
+  Nara, Hiroshima, Kanazawa or Hakone should make the top 5. Portugal, from Lisbon with "beaches":
+  Lagos or Faro.
+- Measured by hits in the top 5, by the route detour added, and by "no city outside the catalogue",
+  which holds by construction.
+- Most of it is free: the scoring needs no model, so it runs in CI on a recorded copy of the
+  country research.
+
+**What it changes elsewhere:**
+- **Parsing:** `open_slots`, and "a few more cities" read as 2–3 (A4).
+- **Orchestration:** a stop before the legs are planned, like a clarifying question. No city is
+  resolved or built until the answer comes.
+- **Spend:** one cheap call plus Wikivoyage fetches the first time per country. Nothing per
+  suggested city.
+- **Decision 10's broad plan:** it's this step with every slot open ("ten days in Japan"), plus
+  research beyond Wikivoyage. So A15 builds most of it.
 
 ---
 
@@ -322,7 +429,8 @@ Ordered by value for effort. Each has an evaluation metric, so it ships only if 
    - the persistent evidence cache (finding 3)
    - recovery for stuck trips (finding 11)
    - the "N days" parsing rule (finding 10)
-2. **Multi-city, steps 1 to 9 of A14.** The trip card's parts slot into step 8.
+2. **Multi-city, steps 1 to 10 of A14,** including suggesting cities (step 7). The trip card's
+   parts slot into step 9.
 3. **Better plans for every trip:**
    - the walking cap and pace setting (findings 4 and 5)
    - visit lengths and price estimates (findings 6 and 7)
