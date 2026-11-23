@@ -219,9 +219,13 @@ class PlaceRepository:
         ).fetchall()
         return {r[0] for r in rows}
 
-    def city_slug(self, name: str) -> str | None:
-        """The loaded city a traveler means by `name` ("New Orleans", "new-orleans"), or None."""
-        rows = self.conn.execute("SELECT slug, name FROM cities").fetchall()
+    def city_slug(self, name: str, country: str | None = None) -> str | None:
+        """The loaded city a traveler means by `name` ("New Orleans", "new-orleans"), in `country`
+        (ISO code) if they gave one, or None."""
+        rows = self.conn.execute(
+            "SELECT slug, name FROM cities WHERE %(c)s::text IS NULL OR country = %(c)s",
+            {"c": country},
+        ).fetchall()
         wanted = normalize_name(name)
         for slug, city_name in rows:
             if wanted in (normalize_name(slug), normalize_name(city_name)):

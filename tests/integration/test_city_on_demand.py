@@ -126,6 +126,7 @@ def db(database_url: str) -> Iterator[psycopg.Connection[Any]]:
 @pytest.fixture(autouse=True)
 def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(on_demand, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(on_demand, "_hung", {})
 
 
 def cities(conn: psycopg.Connection[Any], osm: FakeOsm) -> OnDemandCities:
@@ -222,7 +223,7 @@ def test_a_name_that_isnt_a_place_or_a_failed_build_saves_nothing(
     busy = FakeOsm([LISBON_HIT], overpass_status=502)
     failed = cities(db, busy).resolve("Lisbon")
     assert isinstance(failed, Failed) and "every Overpass server failed" in failed.reason
-    assert busy.overpass_calls == 6  # three servers, twice: once more after a pause
+    assert busy.overpass_calls == 9  # three servers for density, then twice for the places
     assert db.execute("SELECT count(*) FROM cities WHERE kind = 'on_demand'").fetchone() == (0,)
 
 
@@ -301,3 +302,18 @@ def test_a_failed_build_falls_back_to_basic_mode(db: psycopg.Connection[Any]) ->
     assert (outcome.status, outcome.mode, outcome.fallbacks) == ("planned", "basic", ["basic"])
     assert outcome.explanation.startswith(BASIC_NOTICE)
     assert outcome.failure_reason.startswith("couldn't build Lisbon, Portugal")
+
+
+def test_only_places_sharing_the_name_are_asked_about(db: psycopg.Connection[Any]) -> None:
+    changchun = {**LISBON_HIT, "name": "Changchun", "osm_id": 7, "lat": "43.9", "lon": "125.3"}
+    found = cities(db, FakeOsm([LISBON_HIT, changchun])).resolve("Lisbon")
+    assert isinstance(found, Found)  # not "Which Lisbon: Lisbon or Changchun?"
+
+
+def test_a_loaded_city_is_matched_in_the_country_the_traveler_named(
+    db: psycopg.Connection[Any],
+) -> None:
+    cities(db, FakeOsm([LISBON_HIT])).resolve("Lisbon")
+    repo = PlaceRepository(db, TopicEmbedder())
+    assert repo.city_slug("Lisbon", "PT") == repo.city_slug("Lisbon") == "lisbon-pt"
+    assert repo.city_slug("Lisbon", "US") is None

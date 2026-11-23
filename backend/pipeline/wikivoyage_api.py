@@ -52,13 +52,16 @@ def find_article(
     deadline: float | None = None,
 ) -> str | None:
     """The title of the city's article, or None if Wikivoyage has none."""
+    title = None
     if wikidata:
         try:
             title = _sitelink(wikidata, client, user_agent, deadline)
         except WikivoyageUnavailable as exc:  # Wikidata is often lagged: the name still works
             logger.info("Wikidata sitelink for %s: %s; trying the name", wikidata, exc)
             title = None
-        if title:
+        # "Tokyo (prefecture)" is the region around the city; an article named just "Tokyo" is
+        # the city's own, so look for one before settling for it.
+        if title and not title.startswith(f"{name} ("):
             return title
         # OSM's item may be the municipality while Wikivoyage links the city's: try the name.
     body = _get(
@@ -77,7 +80,7 @@ def find_article(
         for point in page.get("coordinates") or []:
             if distance_m(lat, lon, float(point["lat"]), float(point["lon"])) <= NEAR_M:
                 return str(page["title"])
-    return None
+    return title
 
 
 def _sitelink(

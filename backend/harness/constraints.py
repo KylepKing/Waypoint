@@ -26,6 +26,8 @@ from backend.money import Money, is_currency
 
 class TripConstraints(BaseModel):
     city: str
+    region: str | None = None  # "Maine", if the traveler said which
+    country: str | None = None  # ISO 3166-1 alpha-2, if they said which or the region tells
     start_date: date
     nights: int = Field(ge=1, le=14)
     travelers: int = Field(default=1, ge=1, le=12)
@@ -77,6 +79,8 @@ PARSE_SCHEMA: dict[str, Any] = {
         "status": {"type": "string", "enum": ["ok", "clarify"]},
         "question": {"type": "string"},
         "city": {"type": "string"},
+        "region": {"type": ["string", "null"]},
+        "country": {"type": ["string", "null"]},
         "start_date": {"type": "string"},
         "nights": {"type": "integer"},
         "travelers": {"type": "integer"},
@@ -147,6 +151,8 @@ def to_constraints(data: dict[str, Any]) -> TripConstraints:
     currency = data.get("budget_currency")
     return TripConstraints(
         city=data["city"].strip(),
+        region=(data.get("region") or "").strip() or None,
+        country=_country(data.get("country")),
         start_date=date.fromisoformat(data["start_date"]),
         nights=data["nights"],
         travelers=data["travelers"],
@@ -159,6 +165,12 @@ def to_constraints(data: dict[str, Any]) -> TripConstraints:
         must_include=[s.strip() for s in data["must_include"] if s.strip()],
         must_avoid=[s.strip() for s in data["must_avoid"] if s.strip()],
     )
+
+
+def _country(value: Any) -> str | None:
+    """An ISO alpha-2 code, or None: anything else is ignored rather than failing the request."""
+    code = str(value or "").strip().upper()
+    return code if len(code) == 2 and code.isascii() and code.isalpha() else None
 
 
 def _describe(exc: Exception) -> str:

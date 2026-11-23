@@ -51,12 +51,19 @@ SELECT id,
 FROM raw
 """
 
+# A city without roads (a dense one built on demand) is checked for once: the nearest-road search
+# would otherwise walk every city's features for each of its places, and find none.
 NOISE = """
-WITH raw AS (
+WITH roads AS MATERIALIZED (
+  SELECT EXISTS (SELECT 1 FROM osm_features
+                  WHERE city_id = %(city_id)s AND kind = 'road_major') AS any_road
+), raw AS (
   SELECT p.id,
-    coalesce((SELECT ST_Distance(f.geom, p.location) FROM osm_features f
-               WHERE f.city_id = p.city_id AND f.kind = 'road_major'
-               ORDER BY f.geom <-> p.location LIMIT 1), %(no_road)s) AS road_m,
+    CASE WHEN (SELECT any_road FROM roads) THEN
+      (SELECT ST_Distance(f.geom, p.location) FROM osm_features f
+        WHERE f.city_id = p.city_id AND f.kind = 'road_major'
+        ORDER BY f.geom <-> p.location LIMIT 1)
+    ELSE %(no_road)s END AS road_m,
     (SELECT count(*) FROM osm_features f
       WHERE f.city_id = p.city_id AND f.kind = 'bar'
         AND f.osm_id IS DISTINCT FROM p.osm_id

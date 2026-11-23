@@ -318,7 +318,10 @@ def _resolve(
     build failed."""
     assert outcome.constraints is not None
     name = outcome.constraints.city
-    city = repo.city_slug(name)
+    region, country = outcome.constraints.region, outcome.constraints.country
+    named = repo.city_slug(name, country)
+    # With a region, the name alone isn't enough ("Portland, Maine" when Oregon's is loaded).
+    city = None if region and cities is not None else named
     if city is None and cities is None:
         outcome.status = "unsupported_city"
         outcome.event("parsed", f"no data for {name!r}")
@@ -326,7 +329,14 @@ def _resolve(
     if city is None:
         assert cities is not None
         outcome.event("building", f"looking up {name!r}")
-        resolved = cities.resolve(name, deadline_seconds=get_settings().on_demand_build_seconds)
+        resolved = cities.resolve(
+            name,
+            country=country,
+            region=region,
+            deadline_seconds=get_settings().on_demand_build_seconds,
+        )
+        if named is not None and isinstance(resolved, Failed | NotFound):
+            resolved = Found(named, built=False, counts={})  # the lookup is down; it's loaded
         if isinstance(resolved, Ambiguous | NotFound):
             outcome.status, outcome.question = "clarify", resolved.question
             outcome.event("parsed", f"needs clarification: {resolved.question}")
