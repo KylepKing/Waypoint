@@ -126,6 +126,7 @@ def db(database_url: str) -> Iterator[psycopg.Connection[Any]]:
 @pytest.fixture(autouse=True)
 def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(on_demand, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(on_demand, "_hung", {})
 
 
 def cities(conn: psycopg.Connection[Any], osm: FakeOsm) -> OnDemandCities:
@@ -222,7 +223,7 @@ def test_a_name_that_isnt_a_place_or_a_failed_build_saves_nothing(
     busy = FakeOsm([LISBON_HIT], overpass_status=502)
     failed = cities(db, busy).resolve("Lisbon")
     assert isinstance(failed, Failed) and "every Overpass server failed" in failed.reason
-    assert busy.overpass_calls == 6  # three servers, twice: once more after a pause
+    assert busy.overpass_calls == 9  # three servers for density, then twice for the places
     assert db.execute("SELECT count(*) FROM cities WHERE kind = 'on_demand'").fetchone() == (0,)
 
 

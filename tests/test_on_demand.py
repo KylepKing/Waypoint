@@ -29,6 +29,7 @@ def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     from backend.pipeline import on_demand
 
     monkeypatch.setattr(on_demand, "_sleep", lambda seconds: None)
+    monkeypatch.setattr(on_demand, "_hung", {})
 
 
 LISBON = {
@@ -291,3 +292,18 @@ def test_busy_servers_are_tried_again_after_a_pause_within_the_deadline(
     with pytest.raises(BuildFailed, match="out of time"):
         on_demand._overpass(_places_query(located), client, deadline=time.monotonic() + 5)
     assert calls[0] == 0 and paused == []
+
+
+def test_a_server_that_hangs_is_skipped_for_the_queries_after() -> None:
+    first, second = get_settings().overpass_urls[:2]
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        if str(request.url) == first:
+            raise httpx.ReadTimeout("hung", request=request)
+        return httpx.Response(200, json={"elements": []})
+
+    located = Located("Lisbon", "", "PT", 0, 0, (0, 0, 1, 1), "relation/5400890")
+    fetch_extract(located, httpx.Client(transport=httpx.MockTransport(handler)))
+    assert asked == [first, second, second, second]  # one timeout, not one per query

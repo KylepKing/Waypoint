@@ -85,6 +85,10 @@ PLACE_SHARES = {"hotel": 0.15, "attraction": 0.35, "restaurant": 0.35, "venue": 
 RELATION_AREA_OFFSET = 3_600_000_000  # Overpass area id = relation id + this
 MIN_QUERY_SECONDS = 30  # don't start a query with less time than this left before the deadline
 _sleep = clock.sleep  # tests replace it
+# A server that hung is skipped this long (by this process), so it costs one timeout, not one per
+# query. Busy servers (429, 504) answer at once and aren't skipped.
+HUNG_SECONDS = 15 * 60
+_hung: dict[str, float] = {}  # server url -> when to try it again
 
 
 class BuildFailed(RuntimeError):
@@ -194,7 +198,11 @@ def fetch_extract(located: Located, client: httpx.Client, deadline: float | None
     """The city's places and aspect features from Overpass. Lines are optional: if that (larger)
     query fails, the city is still built, and aspects score from points alone."""
     extract = Extract()
-    dense = _restaurants(located, client, deadline) > DENSE_RESTAURANTS
+    try:
+        dense = _restaurants(located, client, deadline) > DENSE_RESTAURANTS
+    except BuildFailed as exc:  # unknown: the dense query is the smaller one, so the safer one
+        logger.warning("couldn't tell how dense %s is: %s", located.name, exc)
+        dense = True
     for element in _overpass(_places_query(located, dense), client, deadline):
         tags = element.get("tags") or {}
         point = _point(element)
@@ -396,9 +404,9 @@ def _restaurants(located: Located, client: httpx.Client, deadline: float | None)
     timeout = get_settings().on_demand_overpass_timeout_seconds
     query = (
         f"[out:json][timeout:{timeout}];{setup}"
-        f'nwr["amenity"="restaurant"]["name"]{where};out count;'
+        f'node["amenity"="restaurant"]["name"]{where};out count;'
     )
-    for element in _overpass(query, client, deadline):
+    for element in _overpass(query, client, deadline, rounds=1):
         if element.get("type") == "count":
             return int((element.get("tags") or {}).get("total") or 0)
     return 0
@@ -449,14 +457,14 @@ def _lines_query(located: Located) -> str:
 
 
 def _overpass(
-    query: str, client: httpx.Client, deadline: float | None = None
+    query: str, client: httpx.Client, deadline: float | None = None, rounds: int = 2
 ) -> list[dict[str, Any]]:
     """The query's elements, from the first Overpass server that answers it in full. A server
     that is busy or times out is skipped; a query it rejects (400) is our bug, so it stops. When
     every server is busy, one more round after a pause, if the deadline leaves room."""
     settings = get_settings()
     problems: list[str] = []
-    for attempt in range(2):
+    for attempt in range(rounds):
         if attempt:
             if not _room(deadline, settings.overpass_retry_seconds + MIN_QUERY_SECONDS):
                 break
@@ -465,24 +473,38 @@ def _overpass(
             if not _room(deadline, MIN_QUERY_SECONDS):
                 problems.append("out of time")
                 break
-            elements = _ask(url, query, client, problems)
+            if clock.monotonic() < _hung.get(url, 0.0):
+                problems.append(f"{httpx.URL(url).host}: hung recently")
+                continue
+            elements = _ask(url, query, client, problems, deadline)
             if elements is not None:
                 return elements
     raise BuildFailed("every Overpass server failed: " + "; ".join(problems))
 
 
 def _ask(
-    url: str, query: str, client: httpx.Client, problems: list[str]
+    url: str,
+    query: str,
+    client: httpx.Client,
+    problems: list[str],
+    deadline: float | None = None,
 ) -> list[dict[str, Any]] | None:
-    """One server's full answer, or None (with the problem noted) if it couldn't give one."""
+    """One server's full answer, or None (with the problem noted) if it couldn't give one. Never
+    waits past the deadline."""
+    patience = get_settings().on_demand_overpass_timeout_seconds + 30.0
+    wait = patience if deadline is None else min(patience, deadline - clock.monotonic())
     try:
-        response = client.post(url, data={"data": query}, headers={"User-Agent": user_agent()})
+        response = client.post(
+            url, data={"data": query}, headers={"User-Agent": user_agent()}, timeout=wait
+        )
         if response.status_code == 400:
             raise BuildFailed(f"Overpass rejected the query: {response.text[:200]}")
         response.raise_for_status()
         body = response.json()
     except (httpx.HTTPError, ValueError) as exc:
         problems.append(f"{httpx.URL(url).host}: {type(exc).__name__}")
+        if isinstance(exc, httpx.TimeoutException):
+            _hung[url] = clock.monotonic() + HUNG_SECONDS
         return None
     remark = str(body.get("remark") or "")
     if "error" in remark.lower():  # e.g. "runtime error: Query timed out": results are partial
