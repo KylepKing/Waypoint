@@ -4,7 +4,11 @@ import { getOverview, type Me } from "../api";
 import { BuildsSection } from "../portal/BuildsSection";
 import { CitiesSection } from "../portal/CitiesSection";
 import { CostsSection } from "../portal/CostsSection";
+import { DiskSection } from "../portal/DiskSection";
+import { EvalsSection } from "../portal/EvalsSection";
+import { HealthSection } from "../portal/HealthSection";
 import { LeaderboardSection } from "../portal/LeaderboardSection";
+import { TripsSection } from "../portal/TripsSection";
 
 export function PortalScreen({ me }: { me: Me }) {
   const overview = useQuery({ queryKey: ["overview"], queryFn: getOverview });
@@ -27,10 +31,14 @@ export function PortalScreen({ me }: { me: Me }) {
         )}
 
         <div className="mt-8 space-y-6">
+          <HealthSection />
           <LeaderboardSection />
           <CitiesSection />
           <BuildsSection />
+          <TripsSection />
           <CostsSection />
+          <EvalsSection />
+          <DiskSection />
         </div>
       </section>
     </main>

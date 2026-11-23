@@ -119,7 +119,7 @@ export async function answerTrip(tripId: string, answer: string): Promise<TripAc
   return (await response.json()) as TripAccepted;
 }
 
-async function errorText(response: Response): Promise<string> {
+export async function errorText(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { detail?: unknown };
     if (typeof body.detail === "string") return body.detail;
@@ -175,7 +175,7 @@ export async function getOverview(): Promise<Overview> {
 }
 
 /** The readable CSRF cookie, repeated in a header on writes made while signed in. */
-function csrfToken(): string {
+export function csrfToken(): string {
   const match = document.cookie.match(/(?:^|;\s*)waypoint_csrf=([^;]+)/);
   return match ? decodeURIComponent(match[1]) : "";
 }
@@ -305,7 +305,7 @@ export interface BuildJob {
   events: BuildEvent[];
 }
 
-async function getJson<T>(url: string): Promise<T> {
+export async function getJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
   if (!response.ok) throw new ApiError(response.status, await errorText(response));
   return (await response.json()) as T;
@@ -346,4 +346,13 @@ export interface CatalogCountry {
 
 export function getCatalogCountries(): Promise<CatalogCountry[]> {
   return getJson("/api/admin/catalog/countries");
+}
+
+export async function retryBuildCity(jobCityId: string): Promise<BuildJob> {
+  const response = await fetch(`/api/admin/builds/cities/${jobCityId}/retry`, {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrfToken() },
+  });
+  if (!response.ok) throw new ApiError(response.status, await errorText(response));
+  return (await response.json()) as BuildJob;
 }

@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, Response, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.api import auth, builds, costs, map, portal, trips
+from backend.api import auth, builds, costs, map, ops, portal, trips
 from backend.api.schemas import HealthResponse
 from backend.config import get_settings
 from backend.db.session import get_engine, get_session, schema_revision
@@ -35,6 +35,7 @@ app.include_router(auth.router)
 app.include_router(portal.router)
 app.include_router(costs.router)
 app.include_router(builds.router)
+app.include_router(ops.router)
 
 
 @app.get("/health", response_model=HealthResponse)

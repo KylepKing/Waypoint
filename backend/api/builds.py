@@ -7,8 +7,13 @@ GET  /admin/builds/{id}             one job, with every stage each city has reac
                                     polls this for live progress)
 GET  /admin/builds/estimate?cities=&llm_descriptions=
                                     projected cost, time and disk for both modes
+POST /admin/builds/cities/{id}/retry
+                                    build a failed city again
 
-Each city is its own job on the `builds` queue (backend/jobs/builds.py), deferred by name.
+Each city is its own job on the `builds` queue (backend/jobs/builds.py), deferred by name. A city
+whose builder stopped mid-build (a restart, a crash) would show as running forever, and block
+building it again: reading the jobs marks such a city failed, so it can be retried.
+
 """
 
 import math
@@ -80,6 +85,35 @@ class Job(BaseModel):
     events: list[Event] = []
 
 
+INTERRUPTED = "interrupted: the builder stopped during this build. Retry it"
+# A city is still building while its job waits in the queue or is held by a worker whose heartbeat
+# is fresh. Cities of a job queued in the last minute are left alone: they're written before their
+# queue jobs are.
+_RECOVER = """
+    WITH stranded AS (
+        UPDATE build_job_cities c SET status = 'failed', finished_at = now(), error = :error
+        FROM build_jobs j
+        WHERE j.id = c.job_id AND c.status IN ('queued', 'running')
+          AND j.created_at < now() - interval '1 minute'
+          AND NOT EXISTS (
+              SELECT 1 FROM procrastinate_jobs q
+              LEFT JOIN procrastinate_workers w ON w.id = q.worker_id
+              WHERE q.args->>'job_city_id' = c.id::text AND (q.status = 'todo'
+                  OR (q.status = 'doing' AND w.last_heartbeat > now() - interval '2 minutes'))
+          )
+        RETURNING c.id, c.stage
+    )
+    INSERT INTO build_events (job_city_id, stage, detail)
+    SELECT id, 'failed', coalesce(stage, 'queued') || ': ' || :error FROM stranded
+"""
+
+
+async def recover_stranded(session: AsyncSession) -> None:
+    """Mark cities whose builder stopped mid-build as failed (see the module docstring)."""
+    await session.execute(text(_RECOVER), {"error": INTERRUPTED})
+    await session.commit()
+
+
 class Projection(BaseModel):
     cost_usd: tuple[float, float]
     minutes: tuple[int, int]  # wall clock, with BUILD_CONCURRENCY cities at once
@@ -137,6 +171,7 @@ async def estimate(_: Admin, cities: int = 1, llm_descriptions: bool = False) ->
 @router.post("", status_code=status.HTTP_201_CREATED, dependencies=[Depends(check_csrf)])
 async def queue_job(body: NewJob, admin: Admin, session: Session) -> Job:
     """Queue a job: every city starts building as soon as the builder has room."""
+    await recover_stranded(session)
     ids = list(dict.fromkeys(body.geonames_ids))
     rows = (
         await session.execute(
@@ -199,8 +234,47 @@ async def queue_job(body: NewJob, admin: Admin, session: Session) -> Job:
     return await _job(session, job_id, with_events=False)
 
 
+@router.post("/cities/{job_city_id}/retry", dependencies=[Depends(check_csrf)])
+async def retry_city(job_city_id: uuid.UUID, admin: Admin, session: Session) -> Job:
+    """Build a failed city again, in its job, with the job's options."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT b.job_id, b.name, EXISTS (SELECT 1 FROM cities c"
+                "   LEFT JOIN city_sources s ON s.slug = c.slug"
+                "   WHERE s.geonames_id = b.geonames_id"
+                "   OR (c.country = b.country AND lower(c.name) = lower(b.name))) AS loaded"
+                " FROM build_job_cities b WHERE b.id = :id"
+            ),
+            {"id": job_city_id},
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such city in a build job")
+    if row.loaded:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{row.name} is already loaded")
+    # Only from failed, so a double click queues one build.
+    reset = await session.execute(
+        text(
+            "UPDATE build_job_cities SET status = 'queued', stage = NULL, error = NULL,"
+            " started_at = NULL, finished_at = NULL WHERE id = :id AND status = 'failed'"
+        ),
+        {"id": job_city_id},
+    )
+    if reset.rowcount != 1:  # type: ignore[attr-defined]
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{row.name} isn't failed")
+    await _audit(
+        session, admin.user_id, "build_city_retried", {"job": str(row.job_id), "city": row.name}
+    )
+    await session.commit()
+    task = jobs.configure_task(BUILD_CITY, queue=BUILDS_QUEUE)
+    await task.defer_async(job_city_id=str(job_city_id))
+    return await _job(session, row.job_id, with_events=False)
+
+
 @router.get("")
 async def list_jobs(_: Admin, session: Session, limit: int = 20) -> list[Job]:
+    await recover_stranded(session)
     ids = (
         await session.execute(
             text("SELECT id FROM build_jobs ORDER BY created_at DESC LIMIT :n"),
@@ -212,6 +286,7 @@ async def list_jobs(_: Admin, session: Session, limit: int = 20) -> list[Job]:
 
 @router.get("/{job_id}")
 async def get_job(job_id: uuid.UUID, _: Admin, session: Session) -> Job:
+    await recover_stranded(session)
     return await _job(session, job_id, with_events=True)
 
 

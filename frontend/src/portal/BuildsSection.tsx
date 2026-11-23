@@ -8,6 +8,7 @@ import {
   getBuildJobs,
   getCatalogCountries,
   queueBuild,
+  retryBuildCity,
   searchCatalog,
   type BuildJob,
   type BuildMode,
@@ -440,6 +441,7 @@ function CityProgress({ city: c, mode, events }: { city: JobCity; mode: BuildMod
           {c.error}
         </pre>
       )}
+      {c.status === "failed" && <RetryButton city={c} />}
       {events.length > 0 && (
         <ol className="mt-2 space-y-0.5 font-mono text-[11px]">
           {stages
@@ -453,6 +455,30 @@ function CityProgress({ city: c, mode, events }: { city: JobCity; mode: BuildMod
         </ol>
       )}
     </li>
+  );
+}
+
+/** Builds a failed city again, in the same job with its options. */
+function RetryButton({ city }: { city: JobCity }) {
+  const queryClient = useQueryClient();
+  const retry = useMutation({
+    mutationFn: () => retryBuildCity(city.id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["build-jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["build-job"] });
+    },
+  });
+  return (
+    <div className="mt-1.5 flex items-center gap-2">
+      <button
+        onClick={() => retry.mutate()}
+        disabled={retry.isPending}
+        className="rounded-full border border-line px-3 py-1 text-xs font-semibold hover:border-ink disabled:opacity-50"
+      >
+        {retry.isPending ? "Queuing…" : `Retry ${city.name}`}
+      </button>
+      {retry.isError && <span className="text-xs text-coral">{retry.error.message}</span>}
+    </div>
   );
 }
 
