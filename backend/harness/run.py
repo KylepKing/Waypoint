@@ -33,6 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     from backend.harness.cities import OnDemandCities
     from backend.harness.orchestrator import plan_request
     from backend.harness.verify import VerifyStage
+    from backend.jobs.suggesting import suggester
     from backend.llm.gateway import Gateway
     from backend.pipeline.matrix import ensure_walking_times
     from backend.rates import current_rates, fetch_open_er_api
@@ -50,10 +51,13 @@ def main(argv: list[str] | None = None) -> int:
             ensure_walking_times(conn, ids)  # type: ignore[arg-type]
             conn.commit()
 
+        repo = PlaceRepository(conn, embedder)
+        assert embedder.encode_documents is not None
+        suggest = suggester(httpx.Client(timeout=20), embedder.embed, embedder.encode_documents)
         outcome = plan_request(
             args.request,
             llm,
-            PlaceRepository(conn, embedder),
+            repo,
             ensure,
             today=args.today,
             max_cost_usd=args.max_cost_usd,
@@ -62,11 +66,14 @@ def main(argv: list[str] | None = None) -> int:
             cities=OnDemandCities(
                 conn,
                 httpx.Client(timeout=settings.on_demand_overpass_timeout_seconds + 30),
-                embedder.encode_documents,  # type: ignore[arg-type]
+                embedder.encode_documents,
                 settings.embedding_model,
                 lambda lat, lon: zones.timezone_at(lat=lat, lng=lon),
                 today=args.today,
             ),
+            suggest=suggest(conn, llm),
+            locate=repo.locate,
+            month_left_usd=args.max_cost_usd,  # a multi-city trip's cap stays within it
         )
         # Not a stored trip, so its model calls aren't in llm_calls: the portal's costs record it.
         spend.record(
@@ -102,6 +109,24 @@ def main(argv: list[str] | None = None) -> int:
                     f"  {clock(s.arrival):%H:%M}-{clock(s.departure):%H:%M}  "
                     f"{names.get(s.place_id, s.place_id)}{meal}{status}"
                 )
+    if len(outcome.legs) > 1 or outcome.transfers:
+        print("\nlegs:")
+        for leg in outcome.legs:
+            print(
+                f"  {leg.sequence}. {leg.name} ({leg.city}) from {leg.start_date}, {leg.nights}"
+                f" nights, {leg.mode}, budget {leg.budget}, fallbacks {leg.fallbacks}"
+            )
+        for t in outcome.transfers:
+            e = t.estimate
+            print(
+                f"  {t.from_name} -> {t.to_name} {t.date}: {e.mode}"
+                f" {e.depart:%H:%M}-{e.arrive:%H:%M}"
+                f" ({e.minutes} min, {e.distance_km:.0f} km), {t.price} per traveler, estimated"
+            )
+    for sug in outcome.suggestions:
+        travel = sug.travel
+        how = "" if travel is None else f", {travel.mode} {travel.minutes} min from {sug.from_name}"
+        print(f"  suggested: {sug.name} ({sug.nights} nights{how}): {sug.reasons}")
     if outcome.explanation:
         print(f"\n{outcome.explanation}")
 
@@ -115,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{c.completion_tokens:>5} out  ${c.cost_usd:.4f}  {c.seconds:.1f}s"
         )
     print(f"  total: {len(outcome.ledger.calls)} calls, ${outcome.ledger.cost_usd:.4f}")
-    return 0 if outcome.status in ("planned", "infeasible", "clarify") else 1
+    return 0 if outcome.status in ("planned", "infeasible", "clarify", "suggest") else 1
 
 
 if __name__ == "__main__":

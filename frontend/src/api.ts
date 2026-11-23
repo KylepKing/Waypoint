@@ -49,6 +49,113 @@ export interface Day {
   hotel: Place | null;
   stops: Stop[];
   hotel_price_per_night: Money | null;
+  leg_sequence?: number; // which leg (city) the day is in; absent on trips planned before legs
+}
+
+// --- multi-city trips (decision 13) ---
+
+/** A city from the catalogue, as the public search and suggestion endpoints return it. */
+export interface CityHit {
+  geonames_id: number;
+  name: string;
+  region: string | null;
+  country: string; // ISO 3166-1 alpha-2
+  country_name: string;
+  population: number;
+}
+
+export type PlaceHit = { kind: "country"; code: string; name: string } | ({ kind: "city" } & CityHit);
+
+export type TransferMode = "rail" | "bus" | "car" | "ferry" | "flight";
+
+export interface SuggestionView {
+  geonames_id: number;
+  name: string;
+  region: string | null;
+  reasons: string;
+  nights: number;
+  travel: { mode: TransferMode; minutes: number; from_name: string; price: Money | null } | null;
+  day_trip_from: string | null;
+  loaded: boolean; // Waypoint already has the city mapped
+  matched: string[]; // the traveler's interests it matched
+  sources: string[];
+}
+
+export interface SuggestionsView {
+  nights_left: number;
+  min: number;
+  max: number;
+  cities: SuggestionView[];
+  country?: string; // assumed: the trip's country, for searching another city
+}
+
+export interface TripLeg {
+  sequence: number;
+  name: string;
+  city: { slug: string; name: string; currency: string; snapshot_date: string } | null;
+  start_date: string;
+  nights: number;
+  mode: "full" | "degraded" | "basic";
+  walking_times: "real" | "estimated" | null;
+  fallbacks: string[];
+  budget: Money | null;
+  note: string | null;
+}
+
+export interface TripTransfer {
+  from_sequence: number;
+  to_sequence: number;
+  date: string;
+  mode: TransferMode;
+  depart: string; // "HH:MM:SS", local at the origin
+  arrive: string; // "HH:MM:SS", local at the destination
+  minutes: number;
+  distance_km: number;
+  price: Money | null; // per traveler
+  estimated: boolean;
+  from_name: string;
+  to_name: string;
+}
+
+/** The trip card the home page sends (POST /trips `card`). */
+export interface TripCard {
+  country: string;
+  cities: { geonames_id: number; nights: number | null }[];
+  suggest_more: { min: number; max: number } | null;
+  start_date: string;
+  nights: number;
+  travelers: number;
+  budget_amount: number | null;
+  budget_currency: string | null;
+  budget_per: "total" | "person";
+  interests: string[];
+  notes: string;
+}
+
+export function searchPlaces(q: string): Promise<PlaceHit[]> {
+  return getJson(`/api/places/search?${new URLSearchParams({ q, limit: "8" })}`);
+}
+
+export function getNotableCities(country: string): Promise<{ country: string; name: string; notable: CityHit[] }> {
+  return getJson(`/api/countries/${encodeURIComponent(country)}/cities?notable=5`);
+}
+
+export function searchCountryCities(country: string, q: string): Promise<CityHit[]> {
+  return getJson(`/api/countries/${encodeURIComponent(country)}/cities/search?${new URLSearchParams({ q, limit: "10" })}`);
+}
+
+export function getCountrySuggestions(
+  country: string,
+  options: { fixed: number[]; interests: string[]; nights: number; min: number; max: number },
+): Promise<SuggestionsView> {
+  const params = new URLSearchParams({
+    fixed: options.fixed.join(","),
+    interests: options.interests.join(","),
+    nights: String(options.nights),
+    min: String(options.min),
+    max: String(options.max),
+  });
+  return getJson(`/api/countries/${encodeURIComponent(country)}/suggestions?${params}`);
 }
 
 export interface TripView {
@@ -59,7 +166,7 @@ export interface TripView {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
-  outcome: "planned" | "infeasible" | "clarify" | "unsupported_city" | null;
+  outcome: "planned" | "infeasible" | "clarify" | "suggest" | "unsupported_city" | null;
   mode: "full" | "degraded" | "basic";
   failure_reason: string | null;
   walking_times: "real" | "estimated" | null;
@@ -78,6 +185,11 @@ export interface TripView {
     must_include: string[];
   } | null;
   days: Day[];
+  // Multi-city (decision 13). Optional so a backend from before legs still renders as one city.
+  legs?: TripLeg[];
+  transfers?: TripTransfer[];
+  suggestions?: SuggestionsView | null;
+  card?: TripCard | null; // assumed: the card the trip was made from, when it had one
 }
 
 export async function getTrip(tripId: string): Promise<TripView> {
@@ -96,11 +208,12 @@ export class ApiError extends Error {
 }
 
 /** Queue a trip. A repeat with the same `idempotencyKey` returns the trip already queued. */
-export async function createTrip(request: string, idempotencyKey: string): Promise<TripAccepted> {
+export async function createTrip(request: string, idempotencyKey: string, card?: TripCard): Promise<TripAccepted> {
+  const body = card ? { request: request || undefined, card } : { request };
   const response = await fetch("/api/trips", {
     method: "POST",
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
-    body: JSON.stringify({ request }),
+    body: JSON.stringify(body),
   });
   if (!response.ok) {
     throw new ApiError(response.status, await errorText(response));
@@ -109,11 +222,15 @@ export async function createTrip(request: string, idempotencyKey: string): Promi
 }
 
 /** Answer the question a trip stopped at: the same trip is planned again with the answer. */
-export async function answerTrip(tripId: string, answer: string): Promise<TripAccepted> {
+export async function answerTrip(
+  tripId: string,
+  answer: string,
+  choices?: { geonames_id: number; nights: number }[],
+): Promise<TripAccepted> {
   const response = await fetch(`/api/trips/${tripId}/answer`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ answer }),
+    body: JSON.stringify(choices ? { answer: answer || undefined, choices } : { answer }),
   });
   if (!response.ok) throw new ApiError(response.status, await errorText(response));
   return (await response.json()) as TripAccepted;

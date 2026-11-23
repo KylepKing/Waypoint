@@ -9,9 +9,15 @@ A budget is an amount plus the currency the traveler named, as an ISO 4217 code 
 decision 9). When they gave only a number, the currency is left unset here and filled in once the
 city is known (`with_budget_currency`): the traveler's home currency if known, else the
 destination's.
+
+A trip is an ordered list of legs (decision 13): one city each, with its nights and the places
+to include or avoid there. A single-city trip has one leg, and its top-level city, region,
+country and place lists are that leg's, so code written for one city reads it unchanged. A
+traveler who wants cities suggested ("Tokyo and Osaka plus two or three more") gives open slots.
 """
 
 import json
+import re
 from datetime import date, time
 from decimal import Decimal
 from typing import Any
@@ -23,13 +29,42 @@ from backend.harness import prompts
 from backend.llm.gateway import ChatClient, Ledger
 from backend.money import Money, is_currency
 
+MAX_LEGS = 5
+MAX_NIGHTS = 21  # the whole trip (decision 10, answer 4)
+LEG_MAX_NIGHTS = 14
+
+
+class LegRequest(BaseModel):
+    """One city of the trip, as asked. `nights` None: not said, shared out by the planner."""
+
+    city: str
+    region: str | None = None
+    country: str | None = None
+    nights: int | None = Field(default=None, ge=1, le=LEG_MAX_NIGHTS)
+    must_include: list[str] = []
+    must_avoid: list[str] = []
+    geonames_id: int | None = None  # the catalogue city, when the trip card named it
+
+
+class OpenSlots(BaseModel):
+    """How many more cities the traveler wants suggested."""
+
+    min: int = Field(ge=1, le=MAX_LEGS - 1)
+    max: int = Field(ge=1, le=MAX_LEGS - 1)
+
+    @model_validator(mode="after")
+    def _order(self) -> "OpenSlots":
+        if self.min > self.max:
+            raise ValueError("open_slots.min must not exceed open_slots.max")
+        return self
+
 
 class TripConstraints(BaseModel):
     city: str
     region: str | None = None  # "Maine", if the traveler said which
     country: str | None = None  # ISO 3166-1 alpha-2, if they said which or the region tells
     start_date: date
-    nights: int = Field(ge=1, le=14)
+    nights: int = Field(ge=1, le=MAX_NIGHTS)
     travelers: int = Field(default=1, ge=1, le=12)
     budget_amount: Decimal | None = Field(default=None, ge=0)  # in major units, as stated
     budget_currency: str | None = None  # ISO 4217; None until known
@@ -39,11 +74,37 @@ class TripConstraints(BaseModel):
     day_end: time = time(22, 0)
     must_include: list[str] = []
     must_avoid: list[str] = []
+    # Every city in order; empty means the one city above (filled in by the validator).
+    legs: list[LegRequest] = []
+    open_slots: OpenSlots | None = None
 
     @model_validator(mode="after")
     def _day_window(self) -> "TripConstraints":
         if self.day_start >= self.day_end:
             raise ValueError("day_start must be before day_end")
+        if not self.legs:
+            self.legs = [
+                LegRequest(
+                    city=self.city,
+                    region=self.region,
+                    country=self.country,
+                    nights=self.nights,
+                    must_include=self.must_include,
+                    must_avoid=self.must_avoid,
+                )
+            ]
+        if len(self.legs) + (self.open_slots.min if self.open_slots else 0) > MAX_LEGS:
+            raise ValueError(f"a trip has at most {MAX_LEGS} cities")
+        given = sum(leg.nights or 0 for leg in self.legs)
+        unsaid = sum(1 for leg in self.legs if leg.nights is None)
+        if given > self.nights or (given + unsaid > self.nights and not self.open_slots):
+            raise ValueError(
+                f"the cities' nights ({given}) don't fit in the trip's {self.nights} nights"
+            )
+        if not self.open_slots and unsaid == 0 and given != self.nights:
+            raise ValueError(f"the cities' nights add up to {given}, not {self.nights}")
+        if len(self.legs) == 1 and not self.open_slots and self.nights > LEG_MAX_NIGHTS:
+            raise ValueError(f"one city can have at most {LEG_MAX_NIGHTS} nights")
         if self.budget_currency is not None and not is_currency(self.budget_currency):
             raise ValueError(
                 f"budget_currency must be an ISO 4217 code, not {self.budget_currency!r}"
@@ -63,6 +124,46 @@ class TripConstraints(BaseModel):
             return self
         return self.model_copy(update={"budget_currency": currency})
 
+    @property
+    def multi_city(self) -> bool:
+        return len(self.legs) > 1 or self.open_slots is not None
+
+    def for_leg(
+        self, leg: LegRequest, start: date, nights: int, budget: Money | None
+    ) -> "TripConstraints":
+        """The constraints one leg is planned with: its city, dates, places and budget share, and
+        the trip's travelers, interests, lodging preferences and day window."""
+        return TripConstraints(
+            city=leg.city,
+            region=leg.region,
+            country=leg.country,
+            start_date=start,
+            nights=nights,
+            travelers=self.travelers,
+            budget_amount=None if budget is None else budget.amount,
+            budget_currency=None if budget is None else budget.currency,
+            interests=self.interests,
+            lodging_prefs=self.lodging_prefs,
+            day_start=self.day_start,
+            day_end=self.day_end,
+            must_include=leg.must_include,
+            must_avoid=leg.must_avoid,
+            legs=[leg.model_copy(update={"nights": nights})],
+        )
+
+    def leg_nights(self, extra: int = 0) -> list[int]:
+        """Each leg's nights: as said, and the rest shared evenly between the legs that didn't
+        say (earlier legs get any odd night). `extra` legs added later share the rest too."""
+        given = sum(leg.nights or 0 for leg in self.legs)
+        unsaid = [i for i, leg in enumerate(self.legs) if leg.nights is None]
+        sharing = len(unsaid) + extra
+        rest = max(0, self.nights - given)
+        each, odd = divmod(rest, sharing) if sharing else (0, 0)
+        nights = [leg.nights or 0 for leg in self.legs]
+        for n, i in enumerate(unsaid):
+            nights[i] = each + (1 if n < odd else 0)
+        return nights
+
 
 class ClarificationNeeded(Exception):
     """The request can't be planned as written; `question` is what to ask the traveler."""
@@ -73,14 +174,32 @@ class ClarificationNeeded(Exception):
 
 
 _STRING_LIST = {"type": "array", "items": {"type": "string"}}
+_LEG_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "city": {"type": "string"},
+        "region": {"type": ["string", "null"]},
+        "country": {"type": ["string", "null"]},
+        "nights": {"type": ["integer", "null"]},
+        "must_include": _STRING_LIST,
+        "must_avoid": _STRING_LIST,
+    },
+    "additionalProperties": False,
+}
+_LEG_SCHEMA["required"] = list(_LEG_SCHEMA["properties"])
+_SLOTS_SCHEMA: dict[str, Any] = {
+    "type": ["object", "null"],
+    "properties": {"min": {"type": "integer"}, "max": {"type": "integer"}},
+    "required": ["min", "max"],
+    "additionalProperties": False,
+}
 PARSE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "status": {"type": "string", "enum": ["ok", "clarify"]},
         "question": {"type": "string"},
-        "city": {"type": "string"},
-        "region": {"type": ["string", "null"]},
-        "country": {"type": ["string", "null"]},
+        "legs": {"type": "array", "items": _LEG_SCHEMA},
+        "open_slots": _SLOTS_SCHEMA,
         "start_date": {"type": "string"},
         "nights": {"type": "integer"},
         "travelers": {"type": "integer"},
@@ -90,8 +209,6 @@ PARSE_SCHEMA: dict[str, Any] = {
         "lodging_prefs": _STRING_LIST,
         "day_start": {"type": "string"},
         "day_end": {"type": "string"},
-        "must_include": _STRING_LIST,
-        "must_avoid": _STRING_LIST,
     },
     "additionalProperties": False,
 }
@@ -130,7 +247,7 @@ def parse_request(
             data = json.loads(raw)
             if data.get("status") == "clarify":
                 raise ClarificationNeeded(data.get("question") or "Could you tell me more?")
-            return to_constraints(data)
+            return days_rule(text, to_constraints(data))
         except (ValueError, KeyError, TypeError) as exc:  # includes ValidationError, JSON errors
             error = _describe(exc)
             messages += [
@@ -147,12 +264,35 @@ def parse_request(
 
 
 def to_constraints(data: dict[str, Any]) -> TripConstraints:
+    """Constraints from the parse stage's JSON (version 5: legs). Version 4's single city, region,
+    country and place lists are still read, so recorded replies and fixtures keep working."""
     budget = data.get("budget_amount")
     currency = data.get("budget_currency")
+    if "legs" in data:
+        legs = [_leg(leg) for leg in data["legs"]]
+        if not legs:
+            raise ValueError("legs: at least one city is needed")
+    else:
+        legs = [
+            _leg(
+                {
+                    "city": data["city"],
+                    "region": data.get("region"),
+                    "country": data.get("country"),
+                    "nights": data["nights"],
+                    "must_include": data.get("must_include", []),
+                    "must_avoid": data.get("must_avoid", []),
+                }
+            )
+        ]
+    slots = data.get("open_slots")
+    first = legs[0]
     return TripConstraints(
-        city=data["city"].strip(),
-        region=(data.get("region") or "").strip() or None,
-        country=_country(data.get("country")),
+        city=first.city,
+        region=first.region,
+        country=first.country,
+        legs=legs,
+        open_slots=None if not slots else OpenSlots(min=slots["min"], max=slots["max"]),
         start_date=date.fromisoformat(data["start_date"]),
         nights=data["nights"],
         travelers=data["travelers"],
@@ -162,9 +302,36 @@ def to_constraints(data: dict[str, Any]) -> TripConstraints:
         lodging_prefs=[s.strip() for s in data["lodging_prefs"] if s.strip()],
         day_start=time.fromisoformat(data["day_start"]),
         day_end=time.fromisoformat(data["day_end"]),
-        must_include=[s.strip() for s in data["must_include"] if s.strip()],
-        must_avoid=[s.strip() for s in data["must_avoid"] if s.strip()],
+        must_include=first.must_include,
+        must_avoid=first.must_avoid,
     )
+
+
+def _leg(data: dict[str, Any]) -> LegRequest:
+    return LegRequest(
+        city=str(data["city"]).strip(),
+        region=(data.get("region") or "").strip() or None,
+        country=_country(data.get("country")),
+        nights=data.get("nights"),
+        must_include=[s.strip() for s in data.get("must_include", []) if s.strip()],
+        must_avoid=[s.strip() for s in data.get("must_avoid", []) if s.strip()],
+    )
+
+
+_DAYS = re.compile(r"\b(\d{1,2})[ -]?days?\b", re.IGNORECASE)
+
+
+def days_rule(text: str, c: TripConstraints) -> TripConstraints:
+    """ "6 days in Tokyo" is 5 nights. The model read it both ways (decision 13, finding 10), so
+    the rule is applied here: when the request counts days, never nights, and a one-city trip came
+    back with that many nights, it has one night fewer."""
+    if "night" in text.lower() or c.multi_city:
+        return c
+    counts = {int(m.group(1)) for m in _DAYS.finditer(text)}
+    if len(counts) != 1 or (days := counts.pop()) < 2 or c.nights != days:
+        return c
+    leg = c.legs[0].model_copy(update={"nights": days - 1})
+    return c.model_copy(update={"nights": days - 1, "legs": [leg]})
 
 
 def _country(value: Any) -> str | None:

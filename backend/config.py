@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=60, gt=0)
     llm_monthly_budget_usd: float = Field(default=100, ge=0)
     llm_trip_budget_usd: float = Field(default=1, gt=0)
+    # A multi-city trip's cap instead (decision 13): this much per leg, plus the trip's own
+    # calls (parsing, suggestions, the explanation). A one-city trip keeps the cap above.
+    llm_leg_budget_usd: float = Field(default=0.6, gt=0)
+    llm_trip_overhead_usd: float = Field(default=0.3, ge=0)
 
     # --- embeddings (decision 2) ---
     embedding_provider: Literal["local", "voyage", "openai"] = "local"

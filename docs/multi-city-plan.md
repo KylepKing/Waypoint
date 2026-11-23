@@ -1,6 +1,40 @@
 # Multi-city trips: the build plan, and a review of the backend
 
-Decision 13, proposed 2026-11-23. Nothing here is built yet.
+Decision 13, proposed and built 2026-11-23 (PR #68), apart from what "Not built yet" lists.
+
+## What PR #68 built, and what it didn't
+
+**Built:**
+- Legs, transfers, suggested cities, country research, transfer estimates and a shared evidence
+  cache in the database (migration 0023, with every old trip backfilled as one leg).
+- Parse prompt v5 (legs, open slots, "N days" is N−1 nights, plus a rule that enforces it), the
+  trip card's fields settling the basics, and chosen suggestions added in the shortest order.
+- Per-date day windows in both solvers; the arrival day starts an hour after the transfer lands.
+- `backend/harness/legs.py`: suggest and stop, resolve every city, estimate transfers, share the
+  budget (transfers first, by nights, carrying known savings), plan each leg through the one-city
+  steps, join, and one explanation (prompt `explain_trip`). A leg that fails gets a basic plan for
+  its own days only.
+- The per-leg spending cap ($0.60 a leg plus $0.30), and a job time limit that grows by one
+  trip's worth per extra leg. A one-city trip keeps its $1 cap and its time limit unchanged.
+- City suggestions from Wikivoyage's country lists, Wikidata and the catalogue, with one cheap
+  call for the wording; the public catalogue endpoints; the trip card, the suggestions panel, leg
+  tabs and transfer cards in the frontend.
+- Quick wins: stuck trips are recovered when read, evidence is shared through Postgres, and the
+  "N days" rule.
+
+**Checked live:** New Orleans then Baton Rouge, two nights each: planned in 135 s for $0.36, a bus
+estimate of 3 h 15 that moved Baton Rouge's first day to 14:26, each city with its own hotel and
+live checks. "Tokyo plus two more": Kyoto, Osaka and Kanazawa suggested in 47 s for $0.03, with
+nothing built.
+
+**Not built yet:**
+- One job per leg (A5). The legs run one after another in the trip's job, whose time limit grows
+  with them; fan-out is the next step if waits get long.
+- Transfer sources v2 (A8): estimates are the distance model only. Ferries are never chosen.
+- Region-level research: suggestions read only the country's Wikivoyage article, so "Louisiana
+  plus two more" gets cities from the whole country.
+- Multi-city evaluation cases and checker changes (A13), and the 30-case replay gate.
+- Model routing by stage (B2, findings 1 and 2) needs a paid evaluation run first.
 
 Decision 10 settled *what* a multi-city trip is: an ordered list of legs, up to 5 legs and 21
 nights, with estimated ground and air transfers, a budget per leg or shared out by the planner, and

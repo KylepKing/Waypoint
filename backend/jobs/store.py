@@ -10,6 +10,7 @@ no-op rather than overwriting the recorded result.
 
 import json
 from collections.abc import Sequence
+from datetime import date, timedelta
 from typing import Any
 
 import psycopg
@@ -39,6 +40,17 @@ def full_request(request: str, clarifications: Sequence[dict[str, str]]) -> str:
     for c in clarifications:
         parts.append(f"You asked: {c['question']}\nThe traveler answered: {c['answer']}")
     return "\n\n".join(parts)
+
+
+def trip_inputs(
+    conn: psycopg.Connection[Any], trip_id: str
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """The trip card's fields (None for a written request) and the suggested cities the traveler
+    accepted (decision 13)."""
+    row = conn.execute("SELECT card, chosen FROM trips WHERE id = %s", (trip_id,)).fetchone()
+    if row is None:
+        return None, []
+    return row[0], list(row[1] or [])
 
 
 def home_currency(conn: psycopg.Connection[Any], trip_id: str) -> str | None:
@@ -137,11 +149,12 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
                     json.dumps(c.must_avoid),
                 ),
             )
+        _save_legs(conn, trip_id, outcome)
         for day in () if result is None else result.days:
             day_row = conn.execute(
-                "INSERT INTO trip_days (trip_id, day_date, hotel_place_id) VALUES (%s, %s, %s)"
-                " RETURNING id",
-                (trip_id, day.date, day.hotel_id),
+                "INSERT INTO trip_days (trip_id, day_date, hotel_place_id, leg_sequence)"
+                " VALUES (%s, %s, %s, %s) RETURNING id",
+                (trip_id, day.date, day.hotel_id, _leg_of(outcome, day.date)),
             ).fetchone()
             assert day_row is not None
             for sequence, stop in enumerate(day.stops, start=1):
@@ -166,6 +179,115 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
                 )
         _notify(conn, trip_id)
     return True
+
+
+def _leg_of(outcome: TripOutcome, day: date) -> int | None:
+    """The sequence of the leg a date belongs to (decision 13)."""
+    for leg in outcome.legs:
+        if leg.start_date <= day < leg.start_date + timedelta(days=leg.nights):
+            return leg.sequence
+    return None
+
+
+def _save_legs(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutcome) -> None:
+    """The trip's legs, transfers and suggested cities (decision 13), replacing an earlier run's.
+    Suggestions are kept across runs, numbered by round, so accepted ones can be learned from."""
+    conn.execute("DELETE FROM trip_legs WHERE trip_id = %s", (trip_id,))
+    conn.execute("DELETE FROM trip_transfers WHERE trip_id = %s", (trip_id,))
+    for leg in outcome.legs:
+        conn.execute(
+            "INSERT INTO trip_legs (trip_id, sequence, name, city_id, start_date, nights,"
+            " budget_minor, budget_currency, hotel_place_id, mode, walking_times, fallbacks, note)"
+            " VALUES (%s, %s, %s, (SELECT id FROM cities WHERE slug = %s), %s, %s, %s, %s,"
+            " %s, %s, %s, %s, %s)",
+            (
+                trip_id,
+                leg.sequence,
+                leg.name,
+                leg.city,
+                leg.start_date,
+                leg.nights,
+                None if leg.budget is None else leg.budget.minor,
+                None if leg.budget is None else leg.budget.currency,
+                leg.hotel_id,
+                leg.mode,
+                leg.walking_times,
+                json.dumps(leg.fallbacks),
+                leg.note,
+            ),
+        )
+    for t in outcome.transfers:
+        est = t.estimate
+        conn.execute(
+            "INSERT INTO trip_transfers (trip_id, from_sequence, to_sequence, travel_date, mode,"
+            " depart, arrive, minutes, distance_km, price_minor, price_currency, source)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                trip_id,
+                t.from_sequence,
+                t.to_sequence,
+                t.date,
+                est.mode,
+                est.depart,
+                est.arrive,
+                est.minutes,
+                est.distance_km,
+                None if t.price is None else t.price.minor,
+                None if t.price is None else t.price.currency,
+                est.source,
+            ),
+        )
+    if outcome.status == "suggest" and outcome.constraints is not None:
+        c = outcome.constraints
+        slots = c.open_slots
+        given = sum(leg.nights or 0 for leg in c.legs)
+        conn.execute(
+            "UPDATE trips SET open_slots = %s WHERE id = %s",
+            (
+                json.dumps(
+                    None
+                    if slots is None
+                    else {"min": slots.min, "max": slots.max, "nights": c.nights - given}
+                ),
+                trip_id,
+            ),
+        )
+        row = conn.execute(
+            "SELECT coalesce(max(round), 0) + 1 FROM trip_suggestions WHERE trip_id = %s",
+            (trip_id,),
+        ).fetchone()
+        assert row is not None
+        for s in outcome.suggestions:
+            travel = s.travel
+            conn.execute(
+                "INSERT INTO trip_suggestions (trip_id, round, geonames_id, name, score, parts,"
+                " reasons, nights, travel) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    trip_id,
+                    row[0],
+                    s.geonames_id,
+                    s.name,
+                    s.score,
+                    json.dumps(s.parts),
+                    s.reasons or None,
+                    s.nights,
+                    json.dumps(
+                        {
+                            "mode": None if travel is None else travel.mode,
+                            "minutes": None if travel is None else travel.minutes,
+                            "distance_km": None if travel is None else travel.distance_km,
+                            "price_usd": None if travel is None else str(travel.price_usd),
+                            "from_name": s.from_name,
+                            "day_trip_from": s.day_trip_from,
+                            "loaded": s.loaded,
+                            "region": s.region,
+                            "country": c.country,
+                            "matched": s.matched,
+                            "sources": s.sources,
+                        }
+                    ),
+                ),
+            )
 
 
 def record_call(conn: psycopg.Connection[Any], trip_id: str, call: CallRecord) -> None:

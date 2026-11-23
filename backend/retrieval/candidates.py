@@ -60,6 +60,8 @@ class TripRequestParts:
     rates: RateTable | None = None  # to convert prices_in -> currency when they differ
     must_include: frozenset[str] = frozenset()  # place ids
     meals: tuple[MealSlot, ...] = DEFAULT_MEALS
+    # Dates with their own window (a multi-city trip's arrival day), as clock times.
+    day_windows: tuple[tuple[date, time, time], ...] = ()
 
     def price(self, minor: int | None) -> int:
         """A place's price in the request's currency; unknown counts as 0."""
@@ -80,6 +82,7 @@ class TripRequestParts:
             budget_minor=self.budget_minor,
             currency=self.currency,
             meals=self.meals,
+            day_windows={d: (minutes_of(a), minutes_of(b)) for d, a, b in self.day_windows},
         )
 
 

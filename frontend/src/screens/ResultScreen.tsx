@@ -14,7 +14,9 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
 
-import { getTrip, type Day, type Stop, type StopFlag, type TripView } from "../api";
+import { getTrip, type Day, type Stop, type StopFlag, type TripTransfer, type TripView } from "../api";
+import { LegTabs, legOf } from "../trip/LegTabs";
+import { TransferCard } from "../trip/TransferCard";
 
 // MapLibre is most of the bundle: loaded only when an itinerary is shown.
 const TripMap = lazy(() => import("../map/TripMap").then((m) => ({ default: m.TripMap })));
@@ -36,6 +38,17 @@ export function ResultScreen({ tripId, onEdit }: { tripId: string; onEdit: (requ
   const t = trip.data;
   if (t.outcome === "infeasible") return <Infeasible trip={t} onEdit={() => onEdit(t.request)} />;
   const day = t.mode === "basic" ? undefined : t.days[dayIndex];
+  // A trip over several cities shows one city (leg) at a time; a one-city trip has one leg and
+  // looks exactly as it always has.
+  const legs = t.legs ?? [];
+  const multi = legs.length > 1;
+  const leg = day ? legOf(day) : 1;
+  const shown = t.days.map((_, i) => i).filter((i) => !multi || legOf(t.days[i]) === leg);
+  const arriving = multi ? (t.transfers ?? []).find((x) => x.to_sequence === leg) : undefined;
+  // The travel shows on the day it happens: the day of that date, else the leg's first day.
+  const travelDay = arriving
+    ? (shown.find((i) => t.days[i].date === arriving.date) ?? shown[0])
+    : undefined;
   return (
     <main className="topo flex min-h-[calc(100vh-64px)] flex-col lg:grid lg:grid-cols-[minmax(460px,640px)_1fr]">
       <div className="mx-auto w-full max-w-[680px] space-y-5 px-4 py-6 sm:px-6 lg:max-w-none">
@@ -52,7 +65,26 @@ export function ResultScreen({ tripId, onEdit }: { tripId: string; onEdit: (requ
                 {t.explanation}
               </p>
             )}
-            <Days trip={t} index={dayIndex} onIndex={setDayIndex} hot={hot} onHot={setHot} />
+            {multi && (
+              <LegTabs
+                legs={legs}
+                transfers={t.transfers ?? []}
+                current={leg}
+                onLeg={(sequence) => {
+                  const first = t.days.findIndex((d) => legOf(d) === sequence);
+                  if (first >= 0) setDayIndex(first);
+                }}
+              />
+            )}
+            <Days
+              trip={t}
+              index={dayIndex}
+              shown={shown}
+              transfer={arriving && travelDay === dayIndex ? arriving : undefined}
+              onIndex={setDayIndex}
+              hot={hot}
+              onHot={setHot}
+            />
           </>
         )}
         <Credits trip={t} />
@@ -107,7 +139,9 @@ function Header({ trip }: { trip: TripView }) {
           <span className={`rounded-full px-2 py-0.5 tracking-widest ${badge}`}>{trip.mode}</span>
         </div>
         <h2 className="relative mt-3 font-display text-[30px] font-medium leading-tight">
-          {trip.city?.name ?? "Your trip"}
+          {(trip.legs?.length ?? 0) > 1
+            ? (trip.legs ?? []).map((l) => l.name).join(" → ")
+            : (trip.city?.name ?? "Your trip")}
         </h2>
         {c && (
           <p className="relative text-sm text-card/70">
@@ -134,19 +168,21 @@ function Header({ trip }: { trip: TripView }) {
 interface DaysProps {
   trip: TripView;
   index: number;
+  shown: number[]; // indexes of the days to offer (the current leg's, or all of them)
+  transfer: TripTransfer | undefined; // travel into this city, on the selected day
   onIndex: (index: number) => void;
   hot: number | null;
   onHot: (sequence: number | null) => void;
 }
 
-function Days({ trip, index, onIndex: setIndex, hot, onHot }: DaysProps) {
+function Days({ trip, index, shown, transfer, onIndex: setIndex, hot, onHot }: DaysProps) {
   const day = trip.days[index];
   if (!day) return null;
   const must = new Set((trip.constraints?.must_include ?? []).map((n) => n.toLowerCase()));
   return (
     <section className="space-y-4">
       <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
-        {trip.days.map((d, i) => (
+        {shown.map((i) => [trip.days[i], i] as const).map(([d, i]) => (
           <button
             key={d.date}
             onClick={() => setIndex(i)}
@@ -166,6 +202,8 @@ function Days({ trip, index, onIndex: setIndex, hot, onHot }: DaysProps) {
           </button>
         ))}
       </div>
+
+      {transfer && <TransferCard transfer={transfer} />}
 
       <ol>
         {day.hotel && (

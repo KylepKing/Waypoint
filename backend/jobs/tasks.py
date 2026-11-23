@@ -61,6 +61,9 @@ class Planner:
     rates: Callable[[psycopg.Connection[Any]], RateTable | None] | None = None
     # Builds a city that isn't loaded, on the work connection (decision 8). None: no building.
     cities: Callable[[psycopg.Connection[Any]], OnDemandCities] | None = None
+    # Suggests cities for open slots (decision 13), on the work connection with the trip's
+    # recording client. None: no suggestions (the named cities are planned).
+    suggest: Callable[[psycopg.Connection[Any], ChatClient], Any] | None = None
     build_seconds: float = 0  # added to the job's timeout when cities can be built
 
     @property
@@ -73,12 +76,38 @@ async def plan_trip(trip_id: str) -> None:
     await run_trip(trip_id, await asyncio.to_thread(shared_planner))
 
 
+class _Deadline:
+    """The job's time limit. It starts at the planner's job_seconds; a multi-city trip extends it
+    once it knows its legs (each gets the time a one-city trip gets: decision 13), so a one-city
+    trip keeps exactly the limit it had."""
+
+    def __init__(self, seconds: float, clock: Callable[[], float]):
+        self.limit, self.started, self.clock = seconds, clock(), clock
+        self._lock = threading.Lock()
+
+    def extend(self, seconds: float) -> None:
+        with self._lock:
+            self.limit += seconds
+
+    def left(self) -> float:
+        with self._lock:
+            return self.started + self.limit - self.clock()
+
+
 async def run_trip(trip_id: str, planner: Planner) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = _Deadline(planner.job_seconds, loop.time)
+    work = asyncio.ensure_future(asyncio.to_thread(plan_once, trip_id, planner, deadline.extend))
     try:
-        await asyncio.wait_for(asyncio.to_thread(plan_once, trip_id, planner), planner.job_seconds)
+        while not work.done():
+            left = deadline.left()
+            if left <= 0:
+                raise TimeoutError
+            await asyncio.wait({work}, timeout=left)
+        work.result()
         return
     except TimeoutError:
-        reason = f"planning took longer than {planner.job_seconds:g}s"
+        reason = f"planning took longer than {deadline.limit:g}s"
     except Exception as exc:
         logger.exception("trip %s failed", trip_id)
         reason = f"{type(exc).__name__}: {exc}"
@@ -87,7 +116,9 @@ async def run_trip(trip_id: str, planner: Planner) -> None:
     await asyncio.to_thread(_fail, trip_id, reason, planner)
 
 
-def plan_once(trip_id: str, planner: Planner) -> None:
+def plan_once(
+    trip_id: str, planner: Planner, extend: Callable[[float], object] | None = None
+) -> None:
     with planner.status_connection() as db:
         request = store.start(db, trip_id)
         if request is None:
@@ -107,11 +138,13 @@ def plan_once(trip_id: str, planner: Planner) -> None:
                 rates = planner.rates(db)
             except psycopg.Error:
                 logger.exception("couldn't read exchange rates; planning without them")
+        card, chosen = store.trip_inputs(db, trip_id)
         with planner.work_connection() as work:
+            repo = PlaceRepository(work, planner.embedder)
             outcome = plan_request(
                 request,
                 llm,
-                PlaceRepository(work, planner.embedder),
+                repo,
                 planner.ensure_travel_times(work),
                 today=planner.today(),
                 max_cost_usd=min(planner.trip_budget_usd, left),
@@ -122,6 +155,15 @@ def plan_once(trip_id: str, planner: Planner) -> None:
                 rates=rates,
                 cities=None if planner.cities is None else planner.cities(work),
                 verification=None if planner.verification is None else planner.verification(llm),
+                card=card,
+                chosen=chosen,
+                suggest=None if planner.suggest is None else planner.suggest(work, llm),
+                locate=repo.locate,
+                month_left_usd=left,
+                # Each leg after the first gets a one-city trip's time (decision 13).
+                on_legs=None
+                if extend is None
+                else lambda legs: extend((legs - 1) * planner.job_seconds),
             )
         if outcome.status == "failed":
             reason = outcome.events[-1][1] if outcome.events else "planning failed"
@@ -170,10 +212,11 @@ def _planner() -> Planner:
     from timezonefinder import TimezoneFinder
 
     from backend.breaker import CircuitBreaker
+    from backend.jobs.suggesting import suggester
     from backend.pipeline.matrix import ensure_walking_times
     from backend.rates import current_rates, fetch_open_er_api
     from backend.retrieval.queries import local_embedder
-    from backend.verification.verifier import EvidenceCache
+    from backend.verification.verifier import SharedEvidenceCache
 
     settings = get_settings()
     # one per router (walking graph)
@@ -181,7 +224,10 @@ def _planner() -> Planner:
     # Verification: one breaker per provider and one evidence cache, shared by every trip; each
     # trip gets its own provider, built on its recording client.
     verify_breakers: dict[str, CircuitBreaker] = {}
-    evidence = EvidenceCache()
+    # Shared through Postgres by every worker and kept across restarts (decision 13, finding 3).
+    evidence = SharedEvidenceCache(
+        connect=lambda: psycopg.connect(sync_database_url(), autocommit=True)
+    )
     fx_breaker = CircuitBreaker.from_settings()
     embedder = local_embedder()
     # On-demand cities: one HTTP client and timezone index per process, shared by every build.
@@ -223,6 +269,11 @@ def _planner() -> Planner:
         rates=lambda conn: current_rates(conn, fetch_open_er_api, fx_breaker),
         cities=cities,
         build_seconds=settings.on_demand_build_seconds,
+        suggest=suggester(
+            httpx.Client(timeout=20),
+            embedder.embed,
+            embedder.encode_documents,
+        ),
     )
 
 

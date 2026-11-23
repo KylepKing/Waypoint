@@ -9,7 +9,9 @@ import {
   Route,
   ScanText,
   ShieldCheck,
+  Sparkles,
   Telescope,
+  TrainFront,
   TriangleAlert,
   X,
   type LucideIcon,
@@ -17,6 +19,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import { answerTrip, getTrip } from "../api";
+import { SuggestionsPanel } from "../trip/SuggestionsPanel";
 import { useTripEvents, type EventType, type TripEvent } from "../useTripEvents";
 
 type StageKey = Exclude<EventType, "degraded" | "failed">;
@@ -24,12 +27,16 @@ type StageStatus = "pending" | "active" | "done" | "degraded" | "failed";
 
 const STAGES: { key: StageKey; label: string; icon: LucideIcon; desc: string }[] = [
   { key: "parsed", label: "Read your request", icon: ScanText, desc: "Turning your words into constraints" },
+  { key: "suggested", label: "Suggest cities", icon: Sparkles, desc: "Cities that fit the open nights" },
   { key: "building", label: "Map the city", icon: Building2, desc: "Gathering places, hours and descriptions" },
   { key: "retrieved", label: "Find places", icon: Telescope, desc: "Searching by meaning and location" },
   { key: "verified", label: "Check live", icon: ShieldCheck, desc: "Current hours and closures, on the web" },
   { key: "solved", label: "Plan the days", icon: Route, desc: "Stay area, daily routes and budget" },
+  { key: "transfers", label: "Join the cities", icon: TrainFront, desc: "Travel between cities, estimated" },
   { key: "rendered", label: "Write it up", icon: Feather, desc: "The note that explains the plan" },
 ];
+// Stages only some trips pass through: shown once they send an event.
+const OPTIONAL: StageKey[] = ["building", "suggested", "transfers"];
 
 interface Props {
   tripId: string;
@@ -75,6 +82,8 @@ export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
             <h2 className="mt-1 font-display text-4xl font-medium tracking-tight sm:text-5xl">
               {end?.outcome === "clarify" ? (
                 "One question first."
+              ) : end?.outcome === "suggest" ? (
+                "Choose your cities."
               ) : queued ? (
                 <>
                   Waiting for a planner<span className="animate-pulse">…</span>
@@ -196,6 +205,9 @@ function Finished({
       />
     );
   }
+  if (end.outcome === "suggest") {
+    return <SuggestionsPanel trip={trip} loading={loading} onAnswered={onAnswered} onEdit={onEdit} />;
+  }
   if (end.status !== "done" || end.outcome === "unsupported_city") {
     return (
       <div className="rounded-[22px] border border-coral bg-coral-soft p-4">
@@ -293,9 +305,12 @@ function Question({
   );
 }
 
-/** A trip planned again after an answer starts its stages over: only what came after the question. */
+/** A trip planned again after an answer starts its stages over: only what came after the question
+ * (or the cities suggested for the traveler to choose from). */
 function sinceLastQuestion(events: TripEvent[]): TripEvent[] {
-  const asked = events.map((e) => e.type === "parsed" && e.detail.startsWith("needs clarification")).lastIndexOf(true);
+  const asked = events
+    .map((e) => (e.type === "parsed" && e.detail.startsWith("needs clarification")) || e.type === "suggested")
+    .lastIndexOf(true);
   return events.slice(asked + 1);
 }
 
@@ -356,8 +371,8 @@ function StageRow({
  * stage without one is running (until the trip ends). "Map the city" shows only when a city is
  * being built. A degradation marks the stage it came after; a failure, the stage that was running. */
 function stageStatuses(events: TripEvent[], ended: boolean) {
-  const building = events.some((e) => e.type === "building");
-  const shown = STAGES.filter((s) => s.key !== "building" || building);
+  const seen = new Set(events.map((e) => e.type));
+  const shown = STAGES.filter((s) => !OPTIONAL.includes(s.key) || seen.has(s.key));
   const latest = new Map<StageKey, string>();
   const troubled = new Map<StageKey, StageStatus>();
   let current: StageKey | null = null;
@@ -383,7 +398,13 @@ function stageStatuses(events: TripEvent[], ended: boolean) {
 }
 
 function dotFor(type: EventType): string {
-  return type === "degraded" ? "bg-sun" : type === "failed" ? "bg-coral" : type === "building" ? "bg-sea" : "bg-ink";
+  return type === "degraded"
+    ? "bg-sun"
+    : type === "failed"
+      ? "bg-coral"
+      : type === "building" || type === "suggested" || type === "transfers"
+        ? "bg-sea"
+        : "bg-ink";
 }
 
 /** Seconds since the worker started the trip, until it finished (0 while it's still queued). */

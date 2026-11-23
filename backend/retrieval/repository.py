@@ -40,6 +40,26 @@ class PlaceIdentity:
     address: str | None
 
 
+@dataclass(frozen=True)
+class CityInfo:
+    slug: str
+    name: str
+    country: str
+    timezone: str
+    lat: float | None
+    lon: float | None
+
+
+@dataclass(frozen=True)
+class CatalogPoint:
+    geonames_id: int
+    name: str
+    region: str | None
+    country: str
+    lat: float
+    lon: float
+
+
 class PlaceRepository:
     def __init__(self, conn: psycopg.Connection[Any], embedder: QueryEmbedder | None = None):
         self.conn = conn
@@ -238,6 +258,47 @@ class PlaceRepository:
         if row is None:
             raise UnknownCity(slug)
         return str(row[0])
+
+    def city_info(self, slug: str) -> "CityInfo":
+        """A loaded city's name, country, timezone and centre (decision 13: transfers between
+        legs). The centre is its boundary's, else the middle of its places."""
+        row = self.conn.execute(
+            "SELECT c.name, c.country, c.timezone,"
+            " coalesce(ST_Y(ST_Centroid(c.bbox::geometry)), avg(ST_Y(p.location::geometry))),"
+            " coalesce(ST_X(ST_Centroid(c.bbox::geometry)), avg(ST_X(p.location::geometry)))"
+            " FROM cities c LEFT JOIN places p ON p.city_id = c.id"
+            " WHERE c.slug = %s GROUP BY c.id",
+            (slug,),
+        ).fetchone()
+        if row is None:
+            raise UnknownCity(slug)
+        name, country, timezone, lat, lon = row
+        return CityInfo(slug, str(name), str(country), str(timezone), lat, lon)
+
+    def catalog_city(self, geonames_id: int) -> "CatalogPoint | None":
+        """A catalogue city by its GeoNames id: for cities the trip card or a suggestion named."""
+        row = self.conn.execute(
+            "SELECT geonames_id, name, region, country, lat, lon FROM city_catalog"
+            " WHERE geonames_id = %s",
+            (geonames_id,),
+        ).fetchone()
+        return None if row is None else CatalogPoint(*row)
+
+    def locate(self, name: str, country: str | None) -> "CatalogPoint | None":
+        """The catalogue city a traveler most likely means by `name` (most populous on ties), in
+        `country` if given, without building it: for ordering legs and suggesting cities."""
+        wanted = normalize_name(name)
+        rows = self.conn.execute(
+            "SELECT geonames_id, name, region, country, lat, lon, ascii_name FROM city_catalog"
+            " WHERE (lower(name) = lower(%(n)s) OR lower(ascii_name) = lower(%(n)s))"
+            " AND (%(c)s::text IS NULL OR country = %(c)s)"
+            " ORDER BY population DESC LIMIT 5",
+            {"n": name.strip(), "c": country},
+        ).fetchall()
+        for r in rows:
+            if wanted in (normalize_name(r[1]), normalize_name(r[6])):
+                return CatalogPoint(*r[:6])
+        return None
 
     def city_names(self) -> list[str]:
         return [r[0] for r in self.conn.execute("SELECT name FROM cities ORDER BY name").fetchall()]

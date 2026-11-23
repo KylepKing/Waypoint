@@ -107,9 +107,10 @@ def solve(
     routing.AddDimension(routing.RegisterTransitCallback(transit), HORIZON, HORIZON, False, "time")
     time_dim = routing.GetDimensionOrDie("time")
 
-    for vehicle in range(len(trip.dates)):
+    for vehicle, day in enumerate(trip.dates):
+        start, end = trip.window(day)
         for index in (routing.Start(vehicle), routing.End(vehicle)):
-            time_dim.CumulVar(index).SetRange(trip.day_start, trip.day_end)
+            time_dim.CumulVar(index).SetRange(start, end)
 
     copies: dict[int, list[int]] = {}
     for node_number, node in enumerate(nodes, start=1):
