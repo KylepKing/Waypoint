@@ -106,6 +106,8 @@ async def test_recent_trips_show_cost_fallbacks_and_a_stuck_trip(
         assert detail["calls"][0]["purpose"] == "parse"
     finally:
         with psycopg.connect(database_url, autocommit=True) as db:
+            # Model calls outlive their trip (the link is set to null), so remove them first.
+            db.execute("DELETE FROM llm_calls WHERE trip_id = %s", (trip[0],))
             db.execute("DELETE FROM trips WHERE id = %s", (trip[0],))
 
 
