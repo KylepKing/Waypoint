@@ -580,9 +580,14 @@ class CitySource(Base):
 
 
 class CatalogCity(Base):
-    """Not in the spec: a city from GeoNames' cities15000 (CC BY 4.0), for the portal's search."""
+    """Not in the spec: a place from GeoNames' cities1000 (CC BY 4.0), for picking cities. Searched
+    by name prefix (`lower(name) LIKE 'x%'`), which the two text_pattern_ops indexes serve."""
 
     __tablename__ = "city_catalog"
+    __table_args__ = (
+        Index("ix_city_catalog_name_prefix", text("lower(name) text_pattern_ops")),
+        Index("ix_city_catalog_ascii_name_prefix", text("lower(ascii_name) text_pattern_ops")),
+    )
 
     geonames_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     name: Mapped[str] = mapped_column(Text)

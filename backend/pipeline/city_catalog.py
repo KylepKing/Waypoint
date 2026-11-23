@@ -1,5 +1,7 @@
-"""The world city catalog the dev portal searches (decision 12, part 4): GeoNames' cities with
-15,000 or more people (about 30,000 cities), with their region names.
+"""The world city catalog (decision 12, part 4): GeoNames' cities1000, every place with 1,000 or
+more people or that is a seat of government (about 170,000), with their region names. The dev
+portal's build picker searches it, and the trip card will, so small towns (Positano, Ronda,
+Cinque Terre's villages) can be picked as well as big cities.
 
     python -m backend.pipeline.city_catalog load      # download (once) and load into city_catalog
 
@@ -21,7 +23,8 @@ from backend.pipeline.ingest_osm import RAW_DATA
 
 logger = logging.getLogger(__name__)
 
-CITIES_URL = "https://download.geonames.org/export/dump/cities15000.zip"
+CITIES = "cities1000"  # GeoNames also has cities500, cities5000 and cities15000
+CITIES_URL = f"https://download.geonames.org/export/dump/{CITIES}.zip"
 ADMIN1_URL = "https://download.geonames.org/export/dump/admin1CodesASCII.txt"
 FOLDER = RAW_DATA / "geonames"
 
@@ -29,12 +32,12 @@ FOLDER = RAW_DATA / "geonames"
 def download(client: httpx.Client, folder: Path = FOLDER) -> tuple[Path, Path]:
     """The two GeoNames files, downloaded once."""
     folder.mkdir(parents=True, exist_ok=True)
-    cities, admin1 = folder / "cities15000.txt", folder / "admin1CodesASCII.txt"
+    cities, admin1 = folder / f"{CITIES}.txt", folder / "admin1CodesASCII.txt"
     if not cities.exists():
         archive = client.get(CITIES_URL, follow_redirects=True)
         archive.raise_for_status()
         with zipfile.ZipFile(io.BytesIO(archive.content)) as z:
-            cities.write_bytes(z.read("cities15000.txt"))
+            cities.write_bytes(z.read(f"{CITIES}.txt"))
     if not admin1.exists():
         response = client.get(ADMIN1_URL, follow_redirects=True)
         response.raise_for_status()

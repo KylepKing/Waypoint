@@ -613,7 +613,8 @@ Waypoint has no accounts today: anyone who can reach the API can plan a trip. Th
   replaces those entries, and the CLI and the portal both read it, so adding a city never needs a
   pull request. The boundary is stored as an **OSM relation id** found through Nominatim, not a name
   and admin level: matching by name is what failed for Charleston.
-- **A city catalog to search.** GeoNames `cities15000` (every city over 15,000 people, CC BY 4.0,
+- **A city catalog to search.** GeoNames `cities1000` (every place over 1,000 people, CC BY 4.0;
+  `cities15000` at first, widened on 2026-11-23 so small towns can be picked,
   credited in `CREDITS.md`) loaded into `city_catalog`: name, country, region, coordinates,
   population, Wikidata id. Geofabrik's region index maps a city's location to the smallest extract
   that holds it, so the download address is found, not typed.
