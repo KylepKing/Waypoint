@@ -7,7 +7,8 @@ Decided 2026-09-29. Supersedes §0 of `SETUP-CHECKLIST.md`. Decision 5 revised 2
 Decisions 8 and 9 added 2026-10-20 (on-demand cities, currency).
 Decision 8 step 2 settled 2026-10-27 (where on-demand cities get opening hours).
 Decision 10 proposed 2026-11-09 (multi-city and multi-country trips); the user answered its open
-questions the same day.
+questions the same day. Decision 13 proposed 2026-11-23 (how multi-city trips are built, and a review
+of the backend).
 
 | # | Decision | Choice |
 |---|---|---|
@@ -23,6 +24,7 @@ questions the same day.
 | 10 | Multi-city trips | **Proposed, questions answered:** a trip is an ordered list of legs (city, dates, hotel each), up to 5 legs and 21 nights, with estimated ground and air transfers (durations and prices). A country or region request gets a quick broad plan first (cities, nights, transfers, rough budget per leg, led by web research), then a "Build full itinerary" step that builds and plans each city |
 | 11 | Learning catalogue | **Proposed:** research a trip pays for (verified hours, closures, looked-up hours, descriptions) is saved with provenance and an expiry, so travelers build the catalogue and later trips are faster and cheaper |
 | 12 | Dev portal | **Proposed:** an admin-only portal behind sign-in: cities by country with their data quality, a leaderboard of the most-planned cities, batch builds of up to 10 cities in parallel with live progress, and costs by week, month and year with live key balances |
+| 13 | Building multi-city trips | **Proposed:** decision 10 built as one job per leg (planned in parallel, joined at the end), per-date day windows, estimated transfers kept as research, suggested cities for open slots without building them, a per-leg spend cap, per-leg degradation; single-city trips become one leg with no change in behaviour. With a backend review and AI/ML improvements, cost first. Full plan: `docs/multi-city-plan.md` |
 
 ---
 
@@ -709,6 +711,37 @@ So the portal is built for a hosted Waypoint from the start, not adapted later:
      added when a second person needs it, without changing the design.
 
 With all four answered, decision 12 is ready to build in the order above.
+
+---
+
+## 13. Building multi-city trips, and a backend review (PROPOSED)
+
+Proposed 2026-11-23, after the trip card (option A) made several cities per trip the front door.
+The full plan is `docs/multi-city-plan.md`; this is its summary.
+
+- **Unchanged behaviour first.** A single-city trip is one leg through the same code path. The 30
+  evaluation cases are replayed through the new checker on every PR and must keep their verdicts,
+  and `TripView` stays backward compatible for a release.
+- **One job per leg.** `plan_trip` parses, resolves the cities, estimates transfers and shares out
+  the budget, then defers a `plan_leg` job per leg; the last to finish defers `finish_trip`, which
+  joins them, rebalances the budget once, and explains the whole trip. Legs run in parallel, at most
+  2 per trip, below new trips in priority.
+- **The solver gains per-date day windows** for changeover days; transfers come from a distance
+  model first, then open sources checked under decision 10's [VERIFY], cached in
+  `transfer_estimates`.
+- **Spend:** a per-leg cap ($0.60) plus the trip's own calls ($0.30), instead of one $1 cap.
+- **Suggesting cities (added 2026-11-23 at the owner's request).** "Tokyo and Osaka, plus two or
+  three more": the trip stops at a `suggest` step and offers cities with reasons, suggested nights
+  and how to get there. They're scored from city-level facts only (the catalogue, notability,
+  Wikivoyage's country lists and lead paragraphs, interest fit, route fit), with one cheap call for
+  the wording. No suggested city is built until the traveler accepts it. The research is kept per
+  country, and it is most of decision 10's broad plan.
+- **Backend review:** the agent loop is the largest cost and mostly follows a fixed recipe; every
+  reasoning stage uses the primary model; evidence is cached only in memory; walking is the only
+  way around; plans are over-packed; visit lengths and prices are mostly guesses; evaluation covers
+  one city. Each has a recommendation, and the AI/ML ideas are ranked by value for effort.
+- **Order:** the cost quick wins first, since every saving is multiplied by the number of legs, then
+  multi-city in ten short PRs, then plan quality.
 
 ---
 
