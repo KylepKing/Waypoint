@@ -11,11 +11,17 @@ Decision 13, proposed and built 2026-11-23 (PR #68), apart from what "Not built 
   trip card's fields settling the basics, and chosen suggestions added in the shortest order.
 - Per-date day windows in both solvers; the arrival day starts an hour after the transfer lands.
 - `backend/harness/legs.py`: suggest and stop, resolve every city, estimate transfers, share the
-  budget (transfers first, by nights, carrying known savings), plan each leg through the one-city
+  budget (transfers first, then by nights, fixed up front), plan each leg through the one-city
   steps, join, and one explanation (prompt `explain_trip`). A leg that fails gets a basic plan for
   its own days only.
-- The per-leg spending cap ($0.60 a leg plus $0.30), and a job time limit that grows by one
-  trip's worth per extra leg. A one-city trip keeps its $1 cap and its time limit unchanged.
+- **One job per leg (A5):** the trip's job prepares the legs and queues a `plan_leg` job for each,
+  so the cities plan at the same time, each on its own worker with its own time limit, $0.60 cap
+  and verification round. A city not loaded yet is built by its own leg's job, so builds run at
+  once too. The last leg to finish queues `finish_trip`, which explains the trip and marks it done.
+  A leg whose job fails is recorded as failed and the trip still finishes. Five trip workers
+  (`TRIP_WORKERS`), one per city of the largest trip. Tests, the command line and evaluation plan
+  the legs one after another in a single job, through the same functions.
+- A one-city trip keeps its $1 cap, its time limit and its single job unchanged.
 - City suggestions from Wikivoyage's country lists, Wikidata and the catalogue, with one cheap
   call for the wording; the public catalogue endpoints; the trip card, the suggestions panel, leg
   tabs and transfer cards in the frontend.
@@ -28,8 +34,12 @@ live checks. "Tokyo plus two more": Kyoto, Osaka and Kanazawa suggested in 47 s 
 nothing built.
 
 **Not built yet:**
-- One job per leg (A5). The legs run one after another in the trip's job, whose time limit grows
-  with them; fan-out is the next step if waits get long.
+- Budget savings don't carry from one city to the next: the legs plan at once, so shares are
+  fixed by nights up front (prices are mostly unknown, so carrying rarely applied anyway).
+- A city that's ambiguous or can't be found, when it isn't loaded, is found out in its own leg's
+  job, which gives it a basic plan instead of asking which one was meant.
+- Up to five unseen cities can build at once against the public map servers, more than the
+  two the plan suggested for politeness.
 - Transfer sources v2 (A8): estimates are the distance model only. Ferries are never chosen.
 - Region-level research: suggestions read only the country's Wikivoyage article, so "Louisiana
   plus two more" gets cities from the whole country.

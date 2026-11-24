@@ -60,7 +60,7 @@ services:
       migrate:
         condition: service_completed_successfully
 
-  # The job worker: plans queued trips (backend/jobs). Two processes, as the spec suggests; one job
+  # The job worker: plans queued trips and their cities (backend/jobs). Several processes, one job
   # each, since OR-Tools holds the GIL. Planning needs walking times, so start osrm too:
   #   docker compose --profile routing up -d
   # The same image runs the offline pipeline CLIs on demand against data/raw/, e.g.
@@ -74,7 +74,9 @@ services:
     restart: unless-stopped
     command: ["procrastinate", "--app=backend.jobs.app.app", "worker", "--queues=trips", "--concurrency=1"]
     deploy:
-      replicas: 2
+      # One worker per city of the largest trip (5: decision 13), so a multi-city trip's cities
+      # are planned at the same time. Each worker holds the embedding model, about 1 GB.
+      replicas: ${TRIP_WORKERS:-5}
     env_file: .env
     environment:
       PLANNER_WARM_START: "true"

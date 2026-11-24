@@ -20,6 +20,9 @@ from procrastinate import App, PsycopgConnector
 from backend.db.session import sync_database_url
 
 PLAN_TRIP = "plan_trip"
+# A multi-city trip (decision 13): each city planned by its own job, then joined by one more.
+PLAN_LEG = "plan_leg"
+FINISH_TRIP = "finish_trip"
 TRIPS_QUEUE = "trips"
 # City builds from the dev portal (decision 12, part 5): one job per city, run by the builder.
 BUILD_CITY = "build_city"

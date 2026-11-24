@@ -78,7 +78,10 @@ from backend.solvers.models import SolveResult
 if TYPE_CHECKING:
     from backend.harness.legs import LegOutcome, PlannedTransfer
 
-Status = Literal["planned", "infeasible", "clarify", "suggest", "unsupported_city", "failed"]
+# "fanned_out": a multi-city trip handed to one job per leg (the worker); finish_trip ends it.
+Status = Literal[
+    "planned", "infeasible", "clarify", "suggest", "unsupported_city", "failed", "fanned_out"
+]
 Mode = Literal["full", "degraded", "basic"]
 # Why walking times are estimates: OSRM failed (a degradation), or the city has no walking graph
 # (built on demand: by design, labeled but not degraded).
@@ -145,6 +148,7 @@ class TripOutcome:
     # Called with each event as it happens, so a job can stream progress (Phase 7).
     on_event: Callable[[str, str], object] | None = field(default=None, repr=False)
     # Working state between stages, not part of the result.
+    currency: str | None = field(default=None, repr=False)  # the resolved city's prices
     missing: list[str] = field(default_factory=list, repr=False)  # named places not found
     budget_left: Any = field(default=None, repr=False)  # the stages' _Budget
     hotel_id: str | None = None  # the plan's hotel
@@ -195,6 +199,7 @@ def plan_request(
     locate: Any = None,
     month_left_usd: float | None = None,
     on_legs: Callable[[int], object] | None = None,
+    fan_out: Any = None,
 ) -> TripOutcome:
     """`verification` None leaves the layer out entirely (stops are not verified, nothing is
     degraded for it): for tests and evaluation arms. The worker always passes one.
@@ -256,6 +261,7 @@ def plan_request(
             locate=locate,
             month_left_usd=month_left_usd,
             on_legs=on_legs,
+            fan_out=fan_out,
         )
     plan_city(
         outcome,

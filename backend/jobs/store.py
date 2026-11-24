@@ -9,11 +9,12 @@ no-op rather than overwriting the recorded result.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date, timedelta
 from typing import Any
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from backend.harness.orchestrator import TripOutcome
 from backend.jobs.app import EVENTS_CHANNEL
@@ -126,59 +127,73 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
         if updated is None:
             return False
         if (c := outcome.constraints) is not None:
-            # An earlier run that stopped at a question can have saved what it understood.
-            conn.execute("DELETE FROM trip_constraints WHERE trip_id = %s", (trip_id,))
-            conn.execute(
-                "INSERT INTO trip_constraints (trip_id, start_date, nights, travelers,"
-                " budget_minor, budget_currency, day_start, day_end, interests, lodging_prefs,"
-                " must_include,"
-                " must_avoid)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (
-                    trip_id,
-                    c.start_date,
-                    c.nights,
-                    c.travelers,
-                    None if c.budget is None else c.budget.minor,
-                    None if c.budget is None else c.budget.currency,
-                    c.day_start,
-                    c.day_end,
-                    json.dumps(c.interests),
-                    json.dumps(c.lodging_prefs),
-                    json.dumps(c.must_include),
-                    json.dumps(c.must_avoid),
-                ),
-            )
+            _save_constraints(conn, trip_id, c)
         _save_legs(conn, trip_id, outcome)
-        for day in () if result is None else result.days:
-            day_row = conn.execute(
-                "INSERT INTO trip_days (trip_id, day_date, hotel_place_id, leg_sequence)"
-                " VALUES (%s, %s, %s, %s) RETURNING id",
-                (trip_id, day.date, day.hotel_id, _leg_of(outcome, day.date)),
-            ).fetchone()
-            assert day_row is not None
-            for sequence, stop in enumerate(day.stops, start=1):
-                check = outcome.checks.get(stop.place_id)
-                conn.execute(
-                    "INSERT INTO trip_stops (day_id, place_id, sequence, arrival, departure,"
-                    " travel_minutes_from_previous, meal, verified, flag, flag_sources, reasons)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                    (
-                        day_row[0],
-                        stop.place_id,
-                        sequence,
-                        clock(stop.arrival),
-                        clock(stop.departure),
-                        stop.travel_minutes_from_previous,
-                        stop.meal,
-                        check is not None and check.verified,
-                        None if check is None else check.flag,
-                        json.dumps([] if check is None or check.flag is None else check.sources),
-                        json.dumps(list(outcome.reasons.get(stop.place_id, ()))),
-                    ),
-                )
+        _insert_days(conn, trip_id, outcome, lambda day: _leg_of(outcome, day))
         _notify(conn, trip_id)
     return True
+
+
+def _save_constraints(conn: psycopg.Connection[Any], trip_id: str, c: Any) -> None:
+    # An earlier run that stopped at a question can have saved what it understood.
+    conn.execute("DELETE FROM trip_constraints WHERE trip_id = %s", (trip_id,))
+    conn.execute(
+        "INSERT INTO trip_constraints (trip_id, start_date, nights, travelers,"
+        " budget_minor, budget_currency, day_start, day_end, interests, lodging_prefs,"
+        " must_include, must_avoid)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            trip_id,
+            c.start_date,
+            c.nights,
+            c.travelers,
+            None if c.budget is None else c.budget.minor,
+            None if c.budget is None else c.budget.currency,
+            c.day_start,
+            c.day_end,
+            json.dumps(c.interests),
+            json.dumps(c.lodging_prefs),
+            json.dumps(c.must_include),
+            json.dumps(c.must_avoid),
+        ),
+    )
+
+
+def _insert_days(
+    conn: psycopg.Connection[Any],
+    trip_id: str,
+    outcome: TripOutcome,
+    leg_of: Callable[[date], int | None],
+) -> None:
+    """The plan's days and stops, each day marked with its leg."""
+    result = outcome.result
+    for day in () if result is None else result.days:
+        day_row = conn.execute(
+            "INSERT INTO trip_days (trip_id, day_date, hotel_place_id, leg_sequence)"
+            " VALUES (%s, %s, %s, %s) RETURNING id",
+            (trip_id, day.date, day.hotel_id, leg_of(day.date)),
+        ).fetchone()
+        assert day_row is not None
+        for sequence, stop in enumerate(day.stops, start=1):
+            check = outcome.checks.get(stop.place_id)
+            conn.execute(
+                "INSERT INTO trip_stops (day_id, place_id, sequence, arrival, departure,"
+                " travel_minutes_from_previous, meal, verified, flag, flag_sources, reasons)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    day_row[0],
+                    stop.place_id,
+                    sequence,
+                    clock(stop.arrival),
+                    clock(stop.departure),
+                    stop.travel_minutes_from_previous,
+                    stop.meal,
+                    check is not None and check.verified,
+                    None if check is None else check.flag,
+                    json.dumps([] if check is None or check.flag is None else check.sources),
+                    json.dumps(list(outcome.reasons.get(stop.place_id, ()))),
+                ),
+            )
 
 
 def _leg_of(outcome: TripOutcome, day: date) -> int | None:
@@ -320,3 +335,229 @@ def month_spend_usd(conn: psycopg.Connection[Any]) -> float:
 
 def _notify(conn: psycopg.Connection[Any], trip_id: str) -> None:
     conn.execute("SELECT pg_notify(%s, %s)", (EVENTS_CHANNEL, trip_id))
+
+
+# --- multi-city trips planned one job per leg (decision 13) -------------------------------------
+
+
+def save_fan_out(
+    conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutcome, works: Sequence[Any]
+) -> bool:
+    """Record a multi-city trip handed to one job per leg: its constraints, its legs (pending,
+    each with what its job plans with), its transfers. The trip stays running. False if it was no
+    longer running."""
+    c = outcome.constraints
+    assert c is not None
+    with conn.transaction():
+        updated = conn.execute(
+            "UPDATE trips SET fallbacks = %s, prompt_versions = %s,"
+            " city_id = (SELECT id FROM cities WHERE slug = %s)"
+            " WHERE id = %s AND status = 'running' RETURNING id",
+            (
+                json.dumps(outcome.fallbacks),
+                json.dumps(outcome.prompt_versions),
+                next((w.leg.city for w in works if w.leg.city), None),
+                trip_id,
+            ),
+        ).fetchone()
+        if updated is None:
+            return False
+        _save_constraints(conn, trip_id, c)
+        conn.execute("DELETE FROM trip_days WHERE trip_id = %s", (trip_id,))
+        outcome.legs = [w.leg for w in works]
+        _save_legs(conn, trip_id, outcome)
+        trip = c.model_dump(mode="json")
+        for w in works:
+            conn.execute(
+                "UPDATE trip_legs SET status = 'pending', inputs = %s"
+                " WHERE trip_id = %s AND sequence = %s",
+                (Jsonb({**w.to_json(), "trip": trip}), trip_id, w.leg.sequence),
+            )
+    return True
+
+
+def leg_work(
+    conn: psycopg.Connection[Any], trip_id: str, sequence: int
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """A leg's row and its trip's, claimed for its job (status running). None if the trip isn't
+    running or the leg was already planned."""
+    with conn.transaction():
+        row = conn.execute(
+            "UPDATE trip_legs l SET status = 'running' FROM trips t"
+            " WHERE l.trip_id = t.id AND t.id = %s AND l.sequence = %s AND t.status = 'running'"
+            " AND l.status IN ('pending', 'running')"
+            " RETURNING l.sequence, l.name, l.start_date, l.nights, l.budget_minor,"
+            " l.budget_currency, l.inputs, t.home_currency, t.raw_request",
+            (trip_id, sequence),
+        ).fetchone()
+    if row is None:
+        return None
+    leg = {
+        "sequence": row[0],
+        "name": row[1],
+        "start_date": row[2],
+        "nights": row[3],
+        "budget": None if row[4] is None else (row[4], row[5]),
+        "inputs": row[6] or {},
+    }
+    return leg, {"home_currency": row[7], "request": row[8]}
+
+
+def save_leg(
+    conn: psycopg.Connection[Any],
+    trip_id: str,
+    sequence: int,
+    outcome: TripOutcome,
+    leg: Any,
+    facts: dict[str, Any],
+) -> bool | None:
+    """Write one leg's plan: its days and stops, and the leg done. Returns whether it was the last
+    leg to finish (then the trip is ready to join), or None if the trip was no longer running.
+    The trip row is locked while the legs are counted, so exactly one leg is last."""
+    with conn.transaction():
+        trip = conn.execute(
+            "SELECT id FROM trips WHERE id = %s AND status = 'running' FOR UPDATE", (trip_id,)
+        ).fetchone()
+        if trip is None:
+            return None
+        conn.execute(
+            "DELETE FROM trip_days WHERE trip_id = %s AND leg_sequence = %s", (trip_id, sequence)
+        )
+        _insert_days(conn, trip_id, outcome, lambda _day: sequence)
+        conn.execute(
+            "UPDATE trip_legs SET status = %s, city_id = (SELECT id FROM cities WHERE slug = %s),"
+            " mode = %s, walking_times = %s, fallbacks = %s, hotel_place_id = %s, note = %s,"
+            " facts = %s WHERE trip_id = %s AND sequence = %s",
+            (
+                "done" if outcome.result is not None or leg.note else "failed",
+                leg.city,
+                leg.mode,
+                leg.walking_times,
+                json.dumps(leg.fallbacks),
+                leg.hotel_id,
+                leg.note,
+                Jsonb(facts),
+                trip_id,
+                sequence,
+            ),
+        )
+        return _legs_left(conn, trip_id) == 0
+
+
+def leg_failed(
+    conn: psycopg.Connection[Any], trip_id: str, sequence: int, reason: str
+) -> bool | None:
+    """A leg whose job failed (an error, its time limit): failed, with the reason. Returns whether
+    it was the last leg to finish, or None if the trip was no longer running."""
+    with conn.transaction():
+        trip = conn.execute(
+            "SELECT id FROM trips WHERE id = %s AND status = 'running' FOR UPDATE", (trip_id,)
+        ).fetchone()
+        if trip is None:
+            return None
+        conn.execute(
+            "UPDATE trip_legs SET status = 'failed', mode = 'basic',"
+            " fallbacks = fallbacks || '[\"leg_basic\"]'::jsonb,"
+            " facts = jsonb_build_object('city', name, 'dates',"
+            "   start_date::text || ', ' || nights || ' nights', 'basic', true, 'status', 'basic',"
+            "   'failure_reason', CAST(%s AS text))"
+            " WHERE trip_id = %s AND sequence = %s AND status IN ('pending', 'running')",
+            (reason, trip_id, sequence),
+        )
+        return _legs_left(conn, trip_id) == 0
+
+
+def _legs_left(conn: psycopg.Connection[Any], trip_id: str) -> int:
+    row = conn.execute(
+        "SELECT count(*) FROM trip_legs WHERE trip_id = %s AND status IN ('pending', 'running')",
+        (trip_id,),
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def fan_in(conn: psycopg.Connection[Any], trip_id: str) -> dict[str, Any] | None:
+    """What the job joining a multi-city trip needs: the trip, its legs (with their facts) and
+    its transfers. None if the trip isn't running."""
+    trip = conn.execute(
+        "SELECT raw_request, home_currency, fallbacks, prompt_versions FROM trips"
+        " WHERE id = %s AND status = 'running'",
+        (trip_id,),
+    ).fetchone()
+    if trip is None:
+        return None
+    legs = conn.execute(
+        "SELECT l.sequence, l.name, l.status, l.mode, l.walking_times, l.fallbacks, l.note,"
+        " l.facts, l.inputs, c.slug FROM trip_legs l LEFT JOIN cities c ON c.id = l.city_id"
+        " WHERE l.trip_id = %s ORDER BY l.sequence",
+        (trip_id,),
+    ).fetchall()
+    transfers = conn.execute(
+        "SELECT a.name, b.name, t.travel_date, t.mode, t.minutes, t.price_minor, t.price_currency"
+        " FROM trip_transfers t"
+        " JOIN trip_legs a ON a.trip_id = t.trip_id AND a.sequence = t.from_sequence"
+        " JOIN trip_legs b ON b.trip_id = t.trip_id AND b.sequence = t.to_sequence"
+        " WHERE t.trip_id = %s ORDER BY t.from_sequence",
+        (trip_id,),
+    ).fetchall()
+    return {
+        "request": trip[0],
+        "home_currency": trip[1],
+        "fallbacks": list(trip[2] or []),
+        "prompt_versions": dict(trip[3] or {}),
+        "legs": [
+            {
+                "sequence": r[0],
+                "name": r[1],
+                "status": r[2],
+                "mode": r[3],
+                "walking_times": r[4],
+                "fallbacks": list(r[5] or []),
+                "note": r[6],
+                "facts": r[7] or {},
+                "trip": (r[8] or {}).get("trip"),
+                "city": r[9],
+            }
+            for r in legs
+        ],
+        "transfers": transfers,
+    }
+
+
+def finish_fan_out(
+    conn: psycopg.Connection[Any],
+    trip_id: str,
+    *,
+    status: str,
+    mode: str,
+    fallbacks: Sequence[str],
+    failure_reason: str | None,
+    walking_times: str | None,
+    binding: str | None,
+    explanation: str | None,
+    fx_rate_date: str | None,
+) -> bool:
+    """Mark a multi-city trip done once its legs are joined. False if it wasn't running."""
+    with conn.transaction():
+        updated = conn.execute(
+            "UPDATE trips SET status = 'done', outcome = %s, mode = %s, fallbacks = %s,"
+            " failure_reason = %s, walking_times = %s, binding_constraint = %s,"
+            " explanation = %s, fx_rate_date = %s, finished_at = now(),"
+            " snapshot_date = (SELECT snapshot_date FROM cities WHERE id = trips.city_id)"
+            " WHERE id = %s AND status = 'running' RETURNING id",
+            (
+                status,
+                mode,
+                json.dumps(list(fallbacks)),
+                failure_reason,
+                walking_times,
+                binding,
+                explanation,
+                fx_rate_date,
+                trip_id,
+            ),
+        ).fetchone()
+        if updated is None:
+            return False
+        _notify(conn, trip_id)
+    return True

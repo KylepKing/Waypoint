@@ -24,7 +24,7 @@ of the backend).
 | 10 | Multi-city trips | **Proposed, questions answered:** a trip is an ordered list of legs (city, dates, hotel each), up to 5 legs and 21 nights, with estimated ground and air transfers (durations and prices). A country or region request gets a quick broad plan first (cities, nights, transfers, rough budget per leg, led by web research), then a "Build full itinerary" step that builds and plans each city |
 | 11 | Learning catalogue | **Proposed:** research a trip pays for (verified hours, closures, looked-up hours, descriptions) is saved with provenance and an expiry, so travelers build the catalogue and later trips are faster and cheaper |
 | 12 | Dev portal | **Proposed:** an admin-only portal behind sign-in: cities by country with their data quality, a leaderboard of the most-planned cities, batch builds of up to 10 cities in parallel with live progress, and costs by week, month and year with live key balances |
-| 13 | Building multi-city trips | **Built (PR #68), mostly:** decision 10 built as one job per leg (planned in parallel, joined at the end), per-date day windows, estimated transfers kept as research, suggested cities for open slots without building them, a per-leg spend cap, per-leg degradation; single-city trips become one leg with no change in behaviour. With a backend review and AI/ML improvements, cost first. Full plan: `docs/multi-city-plan.md` |
+| 13 | Building multi-city trips | **Built (PR #69), mostly:** decision 10 built as one job per leg (planned in parallel, joined at the end), per-date day windows, estimated transfers kept as research, suggested cities for open slots without building them, a per-leg spend cap, per-leg degradation; single-city trips become one leg with no change in behaviour. With a backend review and AI/ML improvements, cost first. Full plan: `docs/multi-city-plan.md` |
 
 ---
 
@@ -717,8 +717,8 @@ With all four answered, decision 12 is ready to build in the order above.
 ## 13. Building multi-city trips, and a backend review (BUILT, MOSTLY)
 
 Proposed 2026-11-23, after the trip card (option A) made several cities per trip the front door,
-and built the same day in PR #68 (except one job per leg, transfer sources v2, region-level
-research and multi-city evaluation cases: see the plan's "Not built yet"). The full plan is
+and built in PR #69, one job per leg included (except transfer sources v2, region-level research
+and multi-city evaluation cases: see the plan's "Not built yet"). The full plan is
 `docs/multi-city-plan.md`; this is its summary.
 
 - **Unchanged behaviour first.** A single-city trip is one leg through the same code path. The 30

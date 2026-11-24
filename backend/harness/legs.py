@@ -37,10 +37,10 @@ from backend.harness import orchestrator as core
 from backend.harness import prompts
 from backend.harness.cities import OnDemandCities
 from backend.harness.constraints import LegRequest, OpenSlots, TripConstraints
-from backend.harness.tools import TripState, summarize
+from backend.harness.tools import summarize
 from backend.harness.verify import VerifyStage
 from backend.llm.gateway import BudgetExceeded, ChatClient, LLMUnavailable
-from backend.money import Money
+from backend.money import Money, UnknownCurrency, currency_for_country
 from backend.rates import RateTable
 from backend.retrieval.repository import CatalogPoint, PlaceRepository
 from backend.solvers import chain
@@ -237,6 +237,44 @@ def _key(name: str) -> str:
 # --- planning the legs ----------------------------------------------------------------------------
 
 
+@dataclass
+class LegWork:
+    """Everything one leg needs to be planned on its own, possibly by another worker: its
+    constraints (city, dates, budget share, places), the arrival day's window, and why it can't be
+    planned, if it can't (then it gets a basic itinerary)."""
+
+    leg: LegOutcome
+    constraints: TripConstraints
+    windows: dict[date, tuple[time, time]]
+    request: str  # the leg in plain words, for a basic itinerary
+    failure: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "constraints": self.constraints.model_dump(mode="json"),
+            "windows": [
+                [str(d), a.isoformat(), b.isoformat()] for d, (a, b) in self.windows.items()
+            ],
+            "request": self.request,
+            "failure": self.failure,
+            "fallbacks": self.leg.fallbacks,
+        }
+
+    @classmethod
+    def from_json(cls, leg: LegOutcome, data: dict[str, Any]) -> "LegWork":
+        leg.fallbacks = list(data.get("fallbacks") or [])
+        return cls(
+            leg=leg,
+            constraints=TripConstraints.model_validate(data["constraints"]),
+            windows={
+                date.fromisoformat(d): (time.fromisoformat(a), time.fromisoformat(b))
+                for d, a, b in data.get("windows") or []
+            },
+            request=str(data.get("request") or ""),
+            failure=data.get("failure"),
+        )
+
+
 def plan_legs(
     outcome: core.TripOutcome,
     *,
@@ -254,7 +292,102 @@ def plan_legs(
     locate: Callable[[str, str | None], CatalogPoint | None] | None,
     month_left_usd: float | None = None,
     on_legs: Callable[[int], object] | None = None,
+    fan_out: Callable[[core.TripOutcome, list[LegWork]], object] | None = None,
 ) -> core.TripOutcome:
+    """Plan a multi-city trip. With `fan_out` (the worker), the legs are handed to it once
+    prepared, one job each, and the outcome ends "fanned_out"; finish_trip joins them. Without it
+    (tests, the command line, evaluation), the legs are planned here one after another."""
+    works = prepare_legs(
+        outcome,
+        llm=llm,
+        repo=repo,
+        ensure_travel_times=ensure_travel_times,
+        today=today,
+        chain_options=chain_options,
+        time_budget_seconds=time_budget_seconds,
+        now=now,
+        verification=verification,
+        rates=rates,
+        cities=cities,
+        suggest=suggest,
+        locate=locate,
+        month_left_usd=month_left_usd,
+        on_legs=on_legs,
+        build_now=fan_out is None,
+    )
+    if works is None:
+        return outcome
+    if fan_out is not None:
+        fan_out(outcome, works)
+        outcome.status = "fanned_out"
+        outcome.legs = [w.leg for w in works]
+        outcome.event("planning", f"planning {len(works)} cities at once")
+        return outcome
+    subs: list[core.TripOutcome] = []
+    for work in works:
+        sub = run_leg(
+            work,
+            llm=llm,
+            ledger=outcome.ledger,
+            repo=repo,
+            ensure_travel_times=ensure_travel_times,
+            today=today,
+            chain_options=chain_options,
+            time_budget_seconds=time_budget_seconds,
+            now=now,
+            verification=verification,
+            rates=rates,
+            cities=cities,
+            on_event=outcome.event,
+            home_currency=outcome.home_currency,
+        )
+        subs.append(sub)
+    legs = [w.leg for w in works]
+    _join(outcome, subs, legs)
+    if outcome.result is not None or any(o.note for o in legs):
+        assert outcome.constraints is not None
+        outcome.explanation = explain_trip(
+            llm,
+            outcome,
+            [leg_facts(sub, w.leg) for sub, w in zip(subs, works, strict=True)],
+            [transfer_facts(t) for t in outcome.transfers],
+            # Room for one model call: the legs had their own time; this is the trip's note.
+            core._Budget(
+                None
+                if time_budget_seconds is None
+                else now() + get_settings().llm_timeout_seconds + 5,
+                now,
+            ),
+        )
+        outcome.event("rendered", f"{len(outcome.explanation)} characters")
+    return outcome
+
+
+def prepare_legs(
+    outcome: core.TripOutcome,
+    *,
+    llm: ChatClient,
+    repo: PlaceRepository,
+    ensure_travel_times: Callable[[Sequence[str]], object],
+    today: date,
+    chain_options: chain.ChainOptions,
+    time_budget_seconds: float | None,
+    now: Callable[[], float],
+    verification: VerifyStage | None,
+    rates: RateTable | None,
+    cities: OnDemandCities | None,
+    suggest: Callable[[TripConstraints, Any], list[Any]] | None,
+    locate: Callable[[str, str | None], CatalogPoint | None] | None,
+    month_left_usd: float | None = None,
+    on_legs: Callable[[int], object] | None = None,
+    build_now: bool = True,
+) -> list[LegWork] | None:
+    """Suggest cities for open slots, resolve every city, estimate the transfers and share out the
+    budget: each leg's work, ready to plan. None when the trip stops here (suggestions to choose
+    from, a question, or a single city left, already planned).
+
+    `build_now` False (one job per leg): cities not loaded yet aren't built here but by their own
+    leg's job, so they build at the same time; transfers place them through the catalogue."""
     c = outcome.constraints
     assert c is not None
     _raise_cap(outcome, len(c.legs) + (c.open_slots.max if c.open_slots else 0), month_left_usd)
@@ -272,12 +405,12 @@ def plan_legs(
             outcome.status, outcome.suggestions = "suggest", suggestions
             outcome.legs = [LegOutcome.waiting(i + 1, c) for i in range(len(c.legs))]
             outcome.event("suggested", f"{len(suggestions)} cities suggested")
-            return outcome
+            return None
         outcome.event("suggested", "no cities to suggest; planning the cities named")
         c = _revalidated(c, open_slots=None)
         outcome.constraints = c
         if not c.multi_city:  # one named city left: the one-city path
-            return _plan_one_city(
+            _plan_one_city(
                 outcome,
                 llm,
                 repo,
@@ -290,126 +423,208 @@ def plan_legs(
                 rates,
                 cities,
             )
+            return None
 
     nights = c.leg_nights()
     if on_legs is not None:  # the job's time limit grows with the legs
         on_legs(len(c.legs))
     starts = [c.start_date + timedelta(days=sum(nights[:i])) for i in range(len(nights))]
     subs: list[core.TripOutcome] = []
-    states: list[TripState | None] = []
-    legs: list[LegOutcome] = []
+    works: list[LegWork] = []
 
     # Resolve every city first: transfers need where they are.
     for i, leg in enumerate(c.legs):
         sub = _sub_outcome(outcome, leg, starts[i], nights[i], c)
-        leg_out = LegOutcome(i + 1, leg.city, starts[i], nights[i])
+        out = LegOutcome(i + 1, leg.city, starts[i], nights[i])
+        failure = None
         state = None
+        if not build_now:  # loaded cities are known now; the rest are built by their own job
+            loaded = None if leg.region else repo.city_slug(leg.city, leg.country)
+            if loaded is not None:
+                sub.city, sub.currency = loaded, repo.city_currency(loaded)
+                out.city = loaded
+            subs.append(sub)
+            works.append(LegWork(out, sub.constraints or c, {}, sub.request, None))
+            continue
         try:
             state = core._resolve(sub, repo, ensure_travel_times, chain_options, rates, cities)
         except core._CityUnavailable as exc:
-            leg_out.fallbacks.append("leg_basic")
-            sub.failure_reason = str(exc)
+            failure = str(exc)
         except psycopg.Error as exc:
-            leg_out.fallbacks.append("leg_basic")
-            sub.failure_reason = f"database failed: {exc}"
+            failure = f"database failed: {exc}"
         if sub.status == "clarify":  # which Springfield? ask before planning anything
             outcome.status, outcome.question = "clarify", sub.question
             outcome.legs = [LegOutcome.waiting(j + 1, c) for j in range(len(c.legs))]
-            return outcome
-        if sub.status == "unsupported_city" and cities is None:
-            leg_out.fallbacks.append("leg_basic")
-            sub.failure_reason = f"no data for {leg.city!r}"
-        leg_out.city = sub.city
+            return None
+        if state is None and failure is None:
+            failure = f"no data for {leg.city!r}"
+        out.city = sub.city
         subs.append(sub)
-        states.append(state)
-        legs.append(leg_out)
+        works.append(LegWork(out, sub.constraints or c, {}, sub.request, failure))
+        if state is not None:
+            sub.currency = state.currency
         outcome.city_built = outcome.city_built or sub.city_built
 
     # The budget's currency: the traveler's own, else the first loaded city's.
-    first_currency = next((s.currency for s in states if s is not None and s.currency), None)
+    first_currency = next((s.currency for s in subs if s.currency), None)
+    if first_currency is None and c.country:
+        try:
+            first_currency = currency_for_country(c.country)
+        except UnknownCurrency:
+            first_currency = None
     c = c.with_budget_currency(outcome.home_currency or first_currency or "USD")
     outcome.constraints = c
 
     # Transfers, and the arrival day's later start.
-    windows: list[dict[date, tuple[time, time]]] = [{} for _ in legs]
-    for i in range(1, len(legs)):
+    for i in range(1, len(works)):
         planned = _transfer(
-            outcome, repo, locate, c, subs[i - 1], subs[i], legs[i - 1], legs[i], rates
+            outcome, repo, locate, c, subs[i - 1], subs[i], works[i - 1].leg, works[i].leg, rates
         )
         if planned is None:
             outcome.fall_back("transfer")
-            legs[i].fallbacks.append("transfer")
+            works[i].leg.fallbacks.append("transfer")
             continue
         outcome.transfers.append(planned)
-        windows[i][legs[i].start_date] = _arrival_window(planned.estimate, c)
+        works[i].windows[works[i].leg.start_date] = _arrival_window(planned.estimate, c)
 
-    # The budget: transfers first, then shared out by nights, carrying what's left over.
+    # The budget: transfers first, then shared out by nights. Legs are planned at once, so the
+    # shares are fixed up front (prices are mostly unknown, so carrying savings rarely applied).
     remaining = None if c.budget is None else c.budget.minor
-    if remaining is not None:
+    if remaining is not None and c.budget is not None:
         for t in outcome.transfers:
-            if t.price is not None and t.price.currency == c.budget.currency:  # type: ignore[union-attr]
+            if t.price is not None and t.price.currency == c.budget.currency:
                 remaining -= t.price.minor * c.travelers
         remaining = max(0, remaining)
-    nights_left = sum(nights)
-
-    for i, (sub, state) in enumerate(zip(subs, states, strict=True)):
-        out = legs[i]
+    total_nights = max(1, sum(nights))
+    for i, work in enumerate(works):
         share = None
         if remaining is not None and c.budget is not None:
-            share = Money(remaining * out.nights // max(1, nights_left), c.budget.currency)
-        out.budget = share
-        nights_left -= out.nights
-        if state is None:
-            _leg_basic(llm, sub, out, today)
-            continue
-        sub.constraints = c.for_leg(c.legs[i], out.start_date, out.nights, share)
-        state.constraints = sub.constraints
-        state.day_windows = windows[i]
-        leg_budget = core._Budget(
-            None if time_budget_seconds is None else now() + time_budget_seconds, now
-        )
-        core.plan_city(
-            sub,
-            llm=llm,
-            repo=repo,
-            ensure_travel_times=ensure_travel_times,
-            today=today,
-            chain_options=chain_options,
-            time_budget_seconds=time_budget_seconds,
-            now=now,
-            verification=_fresh(verification),
-            rates=rates,
-            cities=cities,
-            budget=leg_budget,
-            state=state,
-        )
-        if sub.result is None or sub.mode == "basic":
-            out.fallbacks.append("leg_basic")
-            sub.result = None
-            _leg_basic(llm, sub, out, today, already=sub.explanation)
-            continue
-        out.mode = sub.mode
-        out.walking_times = sub.walking_times
-        out.hotel_id = sub.hotel_id
-        out.fallbacks.extend(f for f in sub.fallbacks if f not in out.fallbacks)
-        if remaining is not None and share is not None:
-            # A known saving carries into the next leg; with prices unknown (OSM rarely has
-            # them, so the plan's cost is 0) the leg keeps its whole share, or the next leg
-            # would get it all.
-            spent = sub.result.cost_minor if "currency" not in sub.fallbacks else 0
-            remaining = max(0, remaining - (spent if spent > 0 else share.minor))
+            share = Money(remaining * work.leg.nights // total_nights, c.budget.currency)
+        work.leg.budget = share
+        constraints = c.for_leg(c.legs[i], work.leg.start_date, work.leg.nights, share)
+        if work.leg.city is not None:  # resolved: plan it by its loaded name, no lookup again
+            constraints = constraints.model_copy(update={"city": work.leg.city, "region": None})
+        work.constraints = constraints
+    return works
 
-    _join(outcome, subs, legs)
-    if outcome.result is not None or any(o.note for o in legs):
-        outcome.explanation = _explain_trip(
-            llm,
-            outcome,
-            subs,
-            legs,
-            core._Budget(None if time_budget_seconds is None else now() + 60, now),
+
+def run_leg(
+    work: LegWork,
+    *,
+    llm: ChatClient,
+    ledger: Any,
+    repo: PlaceRepository,
+    ensure_travel_times: Callable[[Sequence[str]], object],
+    today: date,
+    chain_options: chain.ChainOptions,
+    time_budget_seconds: float | None,
+    now: Callable[[], float],
+    verification: VerifyStage | None,
+    rates: RateTable | None,
+    cities: OnDemandCities | None,
+    on_event: Callable[[str, str], object] | None,
+    home_currency: str | None,
+) -> core.TripOutcome:
+    """Plan one leg through the one-city steps, on its own dates, window, budget share and
+    verification round; a leg that can't be planned gets a basic itinerary for its days. Fills in
+    `work.leg` and returns the leg's working outcome."""
+    leg = work.leg
+    name = leg.name
+    sub = core.TripOutcome(
+        work.request,
+        ledger=ledger,
+        on_event=None
+        if on_event is None
+        else (lambda stage, detail: on_event(stage, f"{name}: {detail}")),
+    )
+    sub.home_currency = home_currency
+    sub.constraints = work.constraints
+    if work.failure is not None:
+        sub.failure_reason = work.failure
+        _leg_basic(llm, sub, leg, today)
+        return sub
+    try:
+        state = core._resolve(sub, repo, ensure_travel_times, chain_options, rates, cities)
+    except (core._CityUnavailable, psycopg.Error) as exc:
+        sub.failure_reason = str(exc)
+        state = None
+    if state is None:
+        sub.failure_reason = sub.failure_reason or f"no data for {name!r}"
+        _leg_basic(llm, sub, leg, today)
+        return sub
+    sub.constraints = state.constraints = work.constraints
+    state.day_windows = work.windows
+    leg.city = sub.city
+    core.plan_city(
+        sub,
+        llm=llm,
+        repo=repo,
+        ensure_travel_times=ensure_travel_times,
+        today=today,
+        chain_options=chain_options,
+        time_budget_seconds=time_budget_seconds,
+        now=now,
+        verification=_fresh(verification),
+        rates=rates,
+        cities=cities,
+        budget=core._Budget(
+            None if time_budget_seconds is None else now() + time_budget_seconds, now
+        ),
+        state=state,
+    )
+    if sub.result is None or sub.mode == "basic":
+        sub.result = None
+        _leg_basic(llm, sub, leg, today, already=sub.explanation)
+        return sub
+    leg.mode = sub.mode
+    leg.walking_times = sub.walking_times
+    leg.hotel_id = sub.hotel_id
+    leg.fallbacks.extend(f for f in sub.fallbacks if f not in leg.fallbacks)
+    return sub
+
+
+def leg_facts(sub: core.TripOutcome, leg: LegOutcome) -> dict[str, Any]:
+    """What the explanation is told about one leg; kept with the leg, so the trip can be explained
+    by whichever job finishes it."""
+    entry: dict[str, Any] = {
+        "city": leg.name,
+        "dates": f"{leg.start_date}, {leg.nights} nights",
+        "basic": leg.note is not None,
+        "budget_share": None if leg.budget is None else str(leg.budget),
+        "status": "basic"
+        if sub.result is None
+        else ("planned" if sub.result.status in ("optimal", "feasible") else "infeasible"),
+        "fx_rate_date": None if sub.fx_rate_date is None else str(sub.fx_rate_date),
+        "failure_reason": sub.failure_reason,
+    }
+    if sub.result is not None:
+        scheduled = {st.place_id for d in sub.result.days for st in d.stops}
+        entry.update(
+            plan=summarize(sub.result, sub.names),
+            why_these_places={
+                sub.names[pid]: list(sub.reasons.get(pid, ()))
+                for pid in scheduled
+                if pid in sub.names
+            },
+            infeasible=sub.result.status not in ("optimal", "feasible"),
+            binding_constraint=sub.result.binding_constraint,
+            relaxed_to_fit=sub.relaxed,
+            named_places_not_found=sub.missing,
+            walking_times="estimated" if sub.walking_estimate else "real",
+            live_checks=core._live_checks(sub),
         )
-        outcome.event("rendered", f"{len(outcome.explanation)} characters")
-    return outcome
+    return entry
+
+
+def transfer_facts(t: PlannedTransfer) -> dict[str, Any]:
+    return {
+        "from": t.from_name,
+        "to": t.to_name,
+        "date": str(t.date),
+        "mode": t.estimate.mode,
+        "minutes": t.estimate.minutes,
+        "price_per_traveler": None if t.price is None else str(t.price),
+    }
 
 
 def _raise_cap(outcome: core.TripOutcome, legs: int, month_left_usd: float | None) -> None:
@@ -657,59 +872,23 @@ def _join(outcome: core.TripOutcome, subs: list[core.TripOutcome], legs: list[Le
     outcome.status = "planned" if status in ("optimal", "feasible") else "infeasible"
 
 
-def _explain_trip(
+def explain_trip(
     llm: ChatClient,
     outcome: core.TripOutcome,
-    subs: list[core.TripOutcome],
-    legs: list[LegOutcome],
+    facts_legs: list[dict[str, Any]],
+    facts_transfers: list[dict[str, Any]],
     budget: Any,
 ) -> str:
-    """One note for the whole trip; a plain template, city by city, if the call fails."""
+    """One note for the whole trip from each leg's facts (leg_facts) and the transfers; a plain
+    template, city by city, if the call fails or there's no time for it."""
     c = outcome.constraints
-    assert c is not None
-    facts_legs = []
-    for sub, leg in zip(subs, legs, strict=True):
-        entry: dict[str, Any] = {
-            "city": leg.name,
-            "dates": f"{leg.start_date}, {leg.nights} nights",
-            "basic": leg.note is not None,
-            "budget_share": None if leg.budget is None else str(leg.budget),
-        }
-        if sub.result is not None:
-            scheduled = {st.place_id for d in sub.result.days for st in d.stops}
-            entry.update(
-                plan=summarize(sub.result, sub.names),
-                why_these_places={
-                    sub.names[pid]: list(sub.reasons.get(pid, ()))
-                    for pid in scheduled
-                    if pid in sub.names
-                },
-                infeasible=sub.result.status not in ("optimal", "feasible"),
-                binding_constraint=sub.result.binding_constraint,
-                relaxed_to_fit=sub.relaxed,
-                named_places_not_found=sub.missing,
-                walking_times="estimated" if sub.walking_estimate else "real",
-                live_checks=core._live_checks(sub),
-            )
-        facts_legs.append(entry)
     facts = {
         "request": outcome.request,
         "legs": facts_legs,
-        "transfers": [
-            {
-                "from": t.from_name,
-                "to": t.to_name,
-                "date": str(t.date),
-                "mode": t.estimate.mode,
-                "minutes": t.estimate.minutes,
-                "price_per_traveler": None if t.price is None else str(t.price),
-            }
-            for t in outcome.transfers
-        ],
+        "transfers": facts_transfers,
         "budget_split": None
-        if c.budget is None
-        else "transfers first, then shared by nights, carrying what one city didn't use into"
-        " the next",
+        if c is None or c.budget is None
+        else "transfers first, then shared by nights",
         "prices_known": False,
     }
     if budget.room_for_a_call():
@@ -730,18 +909,64 @@ def _explain_trip(
             outcome.event("degraded", f"explanation failed: {exc}")
     outcome.fall_back("explanation")
     parts = []
-    for sub, leg in zip(subs, legs, strict=True):
-        if leg.note:
-            parts.append(f"{leg.name} ({leg.nights} nights) couldn't be fully planned:\n{leg.note}")
-        elif sub.result is not None:
-            walking = "estimated from distance" if sub.walking_estimate else "real"
-            parts.append(
-                f"{leg.name}, {leg.nights} nights: every stop fits its opening hours, and walking"
-                f" times are {walking}."
+    for leg in facts_legs:
+        nights = leg["dates"].split(", ")[-1]
+        if leg.get("basic"):
+            parts.append(f"{leg['city']} ({nights}) couldn't be fully planned.")
+        else:
+            walking = (
+                "estimated from distance" if leg.get("walking_times") == "estimated" else "real"
             )
-    for t in outcome.transfers:
+            parts.append(
+                f"{leg['city']}, {nights}: every stop fits its opening hours, and walking times"
+                f" are {walking}."
+            )
+    for t in facts_transfers:
         parts.append(
-            f"{t.from_name} to {t.to_name} on {t.date}: {t.estimate.mode}, about"
-            f" {t.estimate.minutes // 60} h {t.estimate.minutes % 60:02d} (an estimate)."
+            f"{t['from']} to {t['to']} on {t['date']}: {t['mode']}, about"
+            f" {t['minutes'] // 60} h {t['minutes'] % 60:02d} (an estimate)."
         )
     return "\n\n".join(parts)
+
+
+def fan_in_summary(legs: list[dict[str, Any]], trip_fallbacks: list[str]) -> dict[str, Any]:
+    """A fanned-out trip's status, mode and labels from its legs' saved rows (store.fan_in), as
+    _join decides them for legs planned in one job."""
+    solved = [leg for leg in legs if leg["facts"].get("status") in ("planned", "infeasible")]
+    fallbacks = list(trip_fallbacks)
+    for leg in legs:
+        fallbacks.extend(f for f in leg["fallbacks"] if f not in fallbacks)
+    if any(leg["mode"] == "basic" for leg in legs) and "leg_basic" not in fallbacks:
+        fallbacks.append("leg_basic")
+    reasons = [
+        leg["facts"].get("failure_reason") for leg in legs if leg["facts"].get("failure_reason")
+    ]
+    if not solved:
+        status = "planned" if any(leg["note"] for leg in legs) else "failed"
+        mode = "basic"
+    else:
+        status = (
+            "planned"
+            if any(leg["facts"].get("status") == "planned" for leg in solved)
+            else "infeasible"
+        )
+        mode = "degraded" if any(leg["mode"] != "full" for leg in legs) else "full"
+    walking = None
+    if solved:
+        estimated = any(leg["walking_times"] == "estimated" for leg in solved)
+        walking = "estimated" if estimated else "real"
+    binding = "; ".join(
+        f"{leg['name']}: {leg['facts']['binding_constraint']}"
+        for leg in solved
+        if leg["facts"].get("binding_constraint")
+    )
+    dates = [leg["facts"]["fx_rate_date"] for leg in legs if leg["facts"].get("fx_rate_date")]
+    return {
+        "status": status,
+        "mode": mode,
+        "fallbacks": fallbacks,
+        "failure_reason": reasons[0] if reasons and mode != "full" else None,
+        "walking_times": walking,
+        "binding": binding or None,
+        "fx_rate_date": max(dates) if dates else None,
+    }

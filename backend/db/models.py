@@ -452,6 +452,9 @@ class TripEvent(Base):
                 "rendered",
                 "failed",
                 "degraded",
+                "suggested",  # decision 13: cities suggested for open slots
+                "transfers",  # the journey between two cities, estimated
+                "planning",  # a multi-city trip's cities queued, one job each
             ),
             "event_type",
         ),
@@ -676,6 +679,7 @@ class TripLeg(Base):
     __table_args__ = (
         UniqueConstraint("trip_id", "sequence"),
         CheckConstraint(one_of("mode", "full", "degraded", "basic"), "mode"),
+        CheckConstraint(one_of("status", "pending", "running", "done", "failed"), "status"),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
@@ -694,6 +698,10 @@ class TripLeg(Base):
     walking_times: Mapped[str | None] = mapped_column(Text)
     fallbacks: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     note: Mapped[str | None] = mapped_column(Text)  # a basic itinerary, when the leg fell back
+    # Planned by its own job (decision 13): pending until a worker takes it, then done or failed.
+    status: Mapped[str] = mapped_column(Text, server_default="done")
+    inputs: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # what its job plans with
+    facts: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # what the explanation is told
 
 
 class TripTransfer(Base):

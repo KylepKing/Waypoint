@@ -22,6 +22,9 @@ down_revision: str | None = "0022"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+EVENTS = ("parsed", "building", "retrieved", "verified", "solved", "rendered", "failed", "degraded")
+NEW_EVENTS = ("suggested", "transfers", "planning")
+
 
 def upgrade() -> None:
     op.create_table(
@@ -107,7 +110,13 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("note", sa.Text(), nullable=True),
+        sa.Column("status", sa.Text(), server_default="done", nullable=False),
+        sa.Column("inputs", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
+        sa.Column("facts", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
         sa.CheckConstraint("mode IN ('full', 'degraded', 'basic')", name=op.f("ck_trip_legs_mode")),
+        sa.CheckConstraint(
+            "status IN ('pending', 'running', 'done', 'failed')", name=op.f("ck_trip_legs_status")
+        ),
         sa.ForeignKeyConstraint(
             ["city_id"], ["cities.id"], name=op.f("fk_trip_legs_city_id_cities")
         ),
@@ -201,6 +210,13 @@ def upgrade() -> None:
         "trips",
         "outcome IN ('planned', 'infeasible', 'clarify', 'suggest', 'unsupported_city')",
     )
+    # Multi-city trips report suggestions, transfers and their cities being queued.
+    op.drop_constraint(op.f("ck_trip_events_event_type"), "trip_events", type_="check")
+    op.create_check_constraint(
+        op.f("ck_trip_events_event_type"),
+        "trip_events",
+        f"event_type IN ({', '.join(repr(k) for k in (*EVENTS, *NEW_EVENTS))})",
+    )
     # Every trip with a city becomes a one-leg trip.
     op.execute(
         """
@@ -224,6 +240,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(
+        f"DELETE FROM trip_events WHERE event_type IN ({', '.join(repr(k) for k in NEW_EVENTS)})"
+    )
+    op.drop_constraint(op.f("ck_trip_events_event_type"), "trip_events", type_="check")
+    op.create_check_constraint(
+        op.f("ck_trip_events_event_type"),
+        "trip_events",
+        f"event_type IN ({', '.join(repr(k) for k in EVENTS)})",
+    )
     op.execute("UPDATE trips SET outcome = 'clarify' WHERE outcome = 'suggest'")
     op.drop_constraint(op.f("ck_trips_outcome"), "trips", type_="check")
     op.create_check_constraint(
