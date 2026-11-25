@@ -11,6 +11,8 @@ export const EVENT_TYPES = [
   "verified",
   "solved",
   "rendered",
+  "suggested", // multi-city: cities were suggested for the open slots ("4 cities suggested")
+  "transfers", // multi-city: travel between two legs ("Tokyo → Kyoto: rail, about 2 h 15, estimated")
   "degraded",
   "failed",
 ] as const;
@@ -25,7 +27,7 @@ export interface TripEvent {
 
 export interface TripEnd {
   status: "done" | "failed" | "gone";
-  outcome: "planned" | "infeasible" | "clarify" | "unsupported_city" | null;
+  outcome: "planned" | "infeasible" | "clarify" | "suggest" | "unsupported_city" | null;
   mode: "full" | "degraded" | "basic" | null;
 }
 

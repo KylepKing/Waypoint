@@ -1,12 +1,19 @@
 """Trip endpoints (spec: "Job pipeline and API"). Planning runs in the worker; these only queue it
 and read back what it wrote.
 
-    POST /trips               queue a trip, idempotently, and return at once
-    GET  /trips/{id}          the trip's full current state
+    POST /trips               queue a trip, idempotently, and return at once (a written request,
+                              or the trip card's fields: decision 13)
+    POST /trips/{id}/answer   answer the planner's question, or choose suggested cities
+    GET  /trips/{id}          the trip's full current state, with its legs, transfers and
+                              suggested cities
     GET  /trips/{id}/events   its progress as server-sent events, resumable with Last-Event-ID
+
+A trip whose worker stopped while planning it (a restart, a crash) would wait forever: reading it
+marks it failed with the reason, so it can be planned again (decision 13, finding 11).
 """
 
 import hashlib
+import json
 import logging
 import uuid
 from datetime import UTC, date, datetime, timedelta
@@ -22,11 +29,17 @@ from backend.api import events
 from backend.api.currency import COOKIE, detect_home_currency, money_view, reader_locale
 from backend.api.schemas import (
     CityRef,
+    LegView,
     MoneyView,
     PlaceRef,
     RatesNote,
+    SuggestionsView,
+    SuggestionTravel,
+    SuggestionView,
+    TransferView,
     TripAccepted,
     TripAnswer,
+    TripCard,
     TripConstraintsView,
     TripCreate,
     TripDayView,
@@ -81,19 +94,31 @@ async def create_trip(
             samesite="lax",
             secure=request.url.scheme == "https",
         )
+    words = body.request.strip()
+    card = None
+    if body.card is not None:
+        card = await _checked_card(session, body.card)
+        words = _card_request(card, words)
+    if not words:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "describe the trip")
     key = (
         f"client:{idempotency_key}"
         if idempotency_key
-        else request_key(body.request, datetime.now(UTC).date().isoformat())
+        else request_key(words, datetime.now(UTC).date().isoformat())
     )
     created = (
         await session.execute(
             text(
-                "INSERT INTO trips (raw_request, idempotency_key, home_currency)"
-                " VALUES (:request, :key, :home)"
+                "INSERT INTO trips (raw_request, idempotency_key, home_currency, card)"
+                " VALUES (:request, :key, :home, CAST(:card AS jsonb))"
                 " ON CONFLICT (idempotency_key) DO NOTHING RETURNING id, status"
             ),
-            {"request": body.request, "key": key, "home": home},
+            {
+                "request": words,
+                "key": key,
+                "home": home,
+                "card": None if card is None else json.dumps(card, default=str),
+            },
         )
     ).first()
     if created is None:
@@ -105,7 +130,7 @@ async def create_trip(
         ).one()
         # A client's key must keep meaning one request. A derived key already matched the
         # request, up to case and spacing.
-        if idempotency_key and existing.raw_request != body.request:
+        if idempotency_key and existing.raw_request != words:
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "this Idempotency-Key was used for a different request"
             )
@@ -128,29 +153,42 @@ async def create_trip(
 
 
 MAX_CLARIFICATIONS = 5  # each answer plans again, which spends model money
+SUGGEST_QUESTION = "Which other cities would you like to add?"
 
 
 @router.post("/trips/{trip_id}/answer", status_code=status.HTTP_202_ACCEPTED)
 async def answer_trip(trip_id: uuid.UUID, body: TripAnswer, session: Session) -> TripAccepted:
-    """Answer the question the planner stopped at: the same trip is queued again, and planned from
-    the request with the question and answer added. 409 if it isn't waiting for an answer."""
+    """Answer the question the planner stopped at, or choose among the cities it suggested: the
+    same trip is queued again, and planned from the request with the question and answer added
+    (and the chosen cities as legs). 409 if it isn't waiting for an answer."""
     answer = " ".join(body.answer.split())
-    if not answer:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "the answer is empty")
+    chosen = await _checked_choices(session, trip_id, body) if body.choices else []
+    if chosen:
+        added = ", ".join(f"{c['name']} ({c['nights'] or 'some'} nights)" for c in chosen)
+        answer = f"{answer} Add: {added}." if answer else f"Add: {added}."
     # Guarded by the state it leaves, so a double submit queues one job.
     asked = (
         await session.execute(
             text(
                 "UPDATE trips t SET status = 'queued', outcome = NULL, question = NULL,"
                 " started_at = NULL, finished_at = NULL,"
+                " chosen = t.chosen || CAST(:chosen AS jsonb),"
                 " clarifications = t.clarifications || jsonb_build_array(jsonb_build_object("
-                "  'question', old.question, 'answer', CAST(:answer AS text), 'at', now()))"
-                " FROM (SELECT id, question, finished_at FROM trips WHERE id = :id FOR UPDATE) old"
-                " WHERE t.id = old.id AND t.status = 'done' AND t.outcome = 'clarify'"
+                "  'question', coalesce(old.question, CAST(:suggested AS text)),"
+                "  'answer', CAST(:answer AS text), 'at', now()))"
+                " FROM (SELECT id, question, outcome, finished_at FROM trips WHERE id = :id"
+                "       FOR UPDATE) old"
+                " WHERE t.id = old.id AND t.status = 'done' AND t.outcome IN ('clarify', 'suggest')"
                 " AND jsonb_array_length(t.clarifications) < :most"
-                " RETURNING old.question, old.finished_at"
+                " RETURNING old.question, old.outcome, old.finished_at"
             ),
-            {"id": trip_id, "answer": answer, "most": MAX_CLARIFICATIONS},
+            {
+                "id": trip_id,
+                "answer": answer,
+                "chosen": json.dumps(chosen),
+                "suggested": SUGGEST_QUESTION,
+                "most": MAX_CLARIFICATIONS,
+            },
         )
     ).first()
     if asked is None:
@@ -163,11 +201,22 @@ async def answer_trip(trip_id: uuid.UUID, body: TripAnswer, session: Session) ->
         # Back to waiting for the answer, so it can be sent again.
         await session.execute(
             text(
-                "UPDATE trips SET status = 'done', outcome = 'clarify', question = :question,"
-                " finished_at = :finished, clarifications = clarifications - (-1)"
+                "UPDATE trips SET status = 'done', outcome = :outcome, question = :question,"
+                " finished_at = :finished, clarifications = clarifications - (-1),"
+                " chosen = CASE WHEN :undo > 0"
+                "   THEN (SELECT coalesce(jsonb_agg(e), '[]'::jsonb) FROM (SELECT e FROM"
+                "         jsonb_array_elements(chosen) WITH ORDINALITY x(e, i)"
+                "         WHERE i <= jsonb_array_length(chosen) - :undo) kept)"
+                "   ELSE chosen END"
                 " WHERE id = :id AND status = 'queued'"
             ),
-            {"id": trip_id, "question": asked.question, "finished": asked.finished_at},
+            {
+                "id": trip_id,
+                "outcome": asked.outcome,
+                "question": asked.question,
+                "finished": asked.finished_at,
+                "undo": len(chosen),
+            },
         )
         await session.commit()
         raise HTTPException(
@@ -197,6 +246,8 @@ async def get_trip(
     ).first()
     if trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such trip")
+    if await _recover_if_stuck(session, trip):
+        return await get_trip(trip_id, session, accept_language)
     constraints = (
         await session.execute(
             text("SELECT * FROM trip_constraints WHERE trip_id = :id"), {"id": trip_id}
@@ -244,6 +295,10 @@ async def get_trip(
             update={"budget": budget}
         ),
         days=days,
+        legs=await _legs(session, trip_id, shown),
+        transfers=await _transfers(session, trip_id, shown),
+        suggestions=await _suggestions(session, trip, shown) if trip.outcome == "suggest" else None,
+        card=trip.card,
         rates=None
         if rates is None or not shown.converted
         else RatesNote(
@@ -332,7 +387,7 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID, shown: _Shown) -> lis
                 " h.id AS h_id, h.name AS h_name, h.category AS h_category,"
                 " ST_Y(h.location::geometry) AS h_lat, ST_X(h.location::geometry) AS h_lon,"
                 " s.sequence, s.arrival, s.departure, s.travel_minutes_from_previous, s.meal,"
-                " s.verified, s.flag, s.flag_sources, s.reasons,"
+                " s.verified, s.flag, s.flag_sources, s.reasons, d.leg_sequence,"
                 " h.description AS h_description, h.description_source AS h_description_source,"
                 " h.description_source_url AS h_description_source_url,"
                 " p.description AS p_description, p.description_source AS p_description_source,"
@@ -358,6 +413,7 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID, shown: _Shown) -> lis
         if day is None:
             day = days[r.day_id] = TripDayView(
                 date=r.day_date,
+                leg_sequence=r.leg_sequence,
                 hotel=_place(r, "h"),
                 stops=[],
                 hotel_price_per_night=shown.money(r.h_price, r.h_currency),
@@ -396,4 +452,285 @@ def _place(row: Any, prefix: str) -> PlaceRef | None:
         description=m[f"{prefix}_description"],
         description_source=m[f"{prefix}_description_source"],
         description_source_url=m[f"{prefix}_description_source_url"],
+    )
+
+
+# --- the trip card, suggested cities and legs (decision 13) ---------------------------------------
+
+
+async def _checked_card(session: AsyncSession, card: TripCard) -> dict[str, Any]:
+    """The card with each city's catalogue name and region, after checking that every city is in
+    the catalogue and in the card's country (422 otherwise): only real places get planned."""
+    country = card.country.upper()
+    rows = (
+        await session.execute(
+            text(
+                "SELECT geonames_id, name, region, country FROM city_catalog"
+                " WHERE geonames_id = ANY(:ids)"
+            ),
+            {"ids": [c.geonames_id for c in card.cities]},
+        )
+    ).all()
+    found = {r.geonames_id: r for r in rows}
+    problems = [
+        f"{c.geonames_id} isn't a known city" for c in card.cities if c.geonames_id not in found
+    ]
+    problems += [f"{r.name} isn't in {country}" for r in rows if r.country != country]
+    if problems:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "; ".join(problems))
+    data = card.model_dump(mode="json")
+    data["country"] = country
+    data["cities"] = [
+        {
+            "geonames_id": c.geonames_id,
+            "name": found[c.geonames_id].name,
+            "region": found[c.geonames_id].region,
+            "nights": c.nights,
+        }
+        for c in card.cities
+    ]
+    return data
+
+
+def _card_request(card: dict[str, Any], words: str) -> str:
+    """The card in plain words, as the planner reads it, after anything the traveler wrote."""
+    cities = ", ".join(
+        f"{c['name']}" + (f" ({c['nights']} nights)" if c.get("nights") else "")
+        for c in card["cities"]
+    )
+    parts = [f"Trip card: {cities}, in {card['country']}."]
+    more = card.get("suggest_more")
+    if more:
+        span = more["min"] if more["min"] == more["max"] else f"{more['min']} to {more['max']}"
+        parts.append(f"Suggest {span} more cities.")
+    parts.append(
+        f"From {card['start_date']} for {card['nights']} nights, {card['travelers']} traveler(s)."
+    )
+    if card.get("budget_amount") is not None:
+        per = " per person" if card.get("budget_per") == "person" else " in total"
+        parts.append(f"Budget {card['budget_amount']} {card.get('budget_currency') or ''}{per}.")
+    if card.get("interests"):
+        parts.append(f"Interests: {', '.join(card['interests'])}.")
+    notes = " ".join(str(card.get("notes") or "").split())
+    text_ = " ".join(parts)
+    for extra in (notes, words):
+        if extra:
+            text_ += f"\n\n{extra}"
+    return text_
+
+
+async def _checked_choices(
+    session: AsyncSession, trip_id: uuid.UUID, body: TripAnswer
+) -> list[dict[str, Any]]:
+    """The chosen cities with their names, after checking each was suggested for this trip or is
+    a catalogue city in the trip's country (422 otherwise)."""
+    trip = (
+        await session.execute(
+            text(
+                "SELECT t.card->>'country' AS card_country,"
+                " (SELECT s.travel->>'country' FROM trip_suggestions s WHERE s.trip_id = t.id"
+                "  ORDER BY s.round DESC LIMIT 1) AS suggested_country"
+                " FROM trips t WHERE t.id = :id"
+            ),
+            {"id": trip_id},
+        )
+    ).first()
+    if trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such trip")
+    country = trip.card_country or trip.suggested_country
+    ids = [c.geonames_id for c in body.choices]
+    rows = (
+        await session.execute(
+            text(
+                "SELECT k.geonames_id, k.name, k.region, k.country,"
+                " EXISTS (SELECT 1 FROM trip_suggestions s WHERE s.trip_id = :trip"
+                "         AND s.geonames_id = k.geonames_id) AS suggested"
+                " FROM city_catalog k WHERE k.geonames_id = ANY(:ids)"
+            ),
+            {"ids": ids, "trip": trip_id},
+        )
+    ).all()
+    found = {r.geonames_id: r for r in rows}
+    problems = [f"{i} isn't a known city" for i in ids if i not in found]
+    problems += [
+        f"{r.name} isn't in this trip's country"
+        for r in rows
+        if not r.suggested and country is not None and r.country != country
+    ]
+    if problems:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "; ".join(problems))
+    await session.execute(
+        text(
+            "UPDATE trip_suggestions SET accepted = true WHERE trip_id = :trip"
+            " AND geonames_id = ANY(:ids)"
+        ),
+        {"trip": trip_id, "ids": ids},
+    )
+    return [
+        {
+            "geonames_id": c.geonames_id,
+            "name": found[c.geonames_id].name,
+            "region": found[c.geonames_id].region,
+            "country": found[c.geonames_id].country,
+            "nights": c.nights,
+        }
+        for c in body.choices
+    ]
+
+
+STUCK_AFTER = timedelta(minutes=2)
+STUCK_REASON = "interrupted: the planner stopped while working on this trip. Plan it again"
+
+
+async def _recover_if_stuck(session: AsyncSession, trip: Any) -> bool:
+    """Mark a queued or running trip failed when no live worker holds its job any more (and it's
+    older than STUCK_AFTER, so a trip just queued isn't caught before its job exists)."""
+    if trip.status not in ("queued", "running"):
+        return False
+    if datetime.now(UTC) - trip.created_at < STUCK_AFTER:
+        return False
+    alive = await session.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM procrastinate_jobs j"
+            " LEFT JOIN procrastinate_workers w ON w.id = j.worker_id"
+            " WHERE j.args->>'trip_id' = :id AND (j.status = 'todo'"
+            "   OR (j.status = 'doing' AND w.last_heartbeat > now() - interval '2 minutes')))"
+        ),
+        {"id": str(trip.id)},
+    )
+    if alive:
+        return False
+    failed = await session.execute(
+        text(
+            "UPDATE trips SET status = 'failed', failure_reason = :reason, finished_at = now()"
+            " WHERE id = :id AND status IN ('queued', 'running') RETURNING id"
+        ),
+        {"id": trip.id, "reason": STUCK_REASON},
+    )
+    if failed.first() is None:
+        return False
+    await session.execute(
+        text(
+            "INSERT INTO trip_events (trip_id, seq, event_type, payload)"
+            " SELECT :id, COALESCE(max(seq), 0) + 1, 'failed', CAST(:payload AS jsonb)"
+            " FROM trip_events WHERE trip_id = :id"
+        ),
+        {"id": trip.id, "payload": json.dumps({"detail": STUCK_REASON})},
+    )
+    await session.commit()
+    return True
+
+
+async def _legs(session: AsyncSession, trip_id: uuid.UUID, shown: _Shown) -> list[LegView]:
+    rows = (
+        await session.execute(
+            text(
+                "SELECT l.*, c.slug, c.name AS city_name, c.currency, c.snapshot_date"
+                " FROM trip_legs l LEFT JOIN cities c ON c.id = l.city_id"
+                " WHERE l.trip_id = :id ORDER BY l.sequence"
+            ),
+            {"id": trip_id},
+        )
+    ).all()
+    return [
+        LegView(
+            sequence=r.sequence,
+            name=r.name,
+            city=None
+            if r.slug is None
+            else CityRef(
+                slug=r.slug, name=r.city_name, currency=r.currency, snapshot_date=r.snapshot_date
+            ),
+            start_date=r.start_date,
+            nights=r.nights,
+            mode=r.mode,
+            walking_times=r.walking_times,
+            fallbacks=r.fallbacks,
+            budget=shown.money(r.budget_minor, r.budget_currency),
+            note=r.note,
+        )
+        for r in rows
+    ]
+
+
+async def _transfers(
+    session: AsyncSession, trip_id: uuid.UUID, shown: _Shown
+) -> list[TransferView]:
+    rows = (
+        await session.execute(
+            text(
+                "SELECT t.*, a.name AS from_name, b.name AS to_name FROM trip_transfers t"
+                " JOIN trip_legs a ON a.trip_id = t.trip_id AND a.sequence = t.from_sequence"
+                " JOIN trip_legs b ON b.trip_id = t.trip_id AND b.sequence = t.to_sequence"
+                " WHERE t.trip_id = :id ORDER BY t.from_sequence"
+            ),
+            {"id": trip_id},
+        )
+    ).all()
+    return [
+        TransferView(
+            from_sequence=r.from_sequence,
+            to_sequence=r.to_sequence,
+            from_name=r.from_name,
+            to_name=r.to_name,
+            date=r.travel_date,
+            mode=r.mode,
+            depart=r.depart,
+            arrive=r.arrive,
+            minutes=r.minutes,
+            distance_km=r.distance_km,
+            price=shown.money(r.price_minor, r.price_currency),
+            estimated=r.estimated,
+        )
+        for r in rows
+    ]
+
+
+async def _suggestions(session: AsyncSession, trip: Any, shown: _Shown) -> SuggestionsView | None:
+    rows = (
+        await session.execute(
+            text(
+                "SELECT * FROM trip_suggestions WHERE trip_id = :id AND round ="
+                " (SELECT max(round) FROM trip_suggestions WHERE trip_id = :id) ORDER BY score DESC"
+            ),
+            {"id": trip.id},
+        )
+    ).all()
+    if not rows:
+        return None
+    slots = trip.open_slots or {}
+    cities = []
+    for r in rows:
+        t = r.travel or {}
+        price = None
+        if t.get("price_usd") is not None:
+            price = shown.money(int(Decimal(str(t["price_usd"])) * 100), "USD")
+        cities.append(
+            SuggestionView(
+                geonames_id=r.geonames_id,
+                name=r.name,
+                region=t.get("region"),
+                country=t.get("country"),
+                reasons=r.reasons or "",
+                nights=r.nights,
+                travel=None
+                if t.get("mode") is None
+                else SuggestionTravel(
+                    mode=t.get("mode"),
+                    minutes=t.get("minutes"),
+                    from_name=t.get("from_name") or "",
+                    price=price,
+                ),
+                day_trip_from=t.get("day_trip_from"),
+                loaded=bool(t.get("loaded")),
+                matched=t.get("matched") or [],
+                sources=t.get("sources") or [],
+            )
+        )
+    return SuggestionsView(
+        country=cities[0].country if cities else None,
+        nights_left=int(slots.get("nights") or 0),
+        min=int(slots.get("min") or 1),
+        max=int(slots.get("max") or 1),
+        cities=cities,
     )

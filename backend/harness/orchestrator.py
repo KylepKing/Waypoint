@@ -44,6 +44,10 @@ says so. It replaces the pipeline when
 A solved plan is never swapped for a basic one: once there is a plan, later failures only degrade
 it. A spent budget fails the trip rather than spending more.
 
+Multi-city trips (decision 13, backend/harness/legs.py): a trip with several cities, or with
+cities to suggest, is planned leg by leg through the same per-city steps as a one-city trip (which
+is simply a trip with one leg, planned exactly as before).
+
 Synchronous; backend/jobs runs it as a background job, streaming events through `on_event`.
 """
 
@@ -52,7 +56,7 @@ import time as clock
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import psycopg
 
@@ -71,7 +75,13 @@ from backend.solvers import chain
 from backend.solvers.itinerary import SolveOptions
 from backend.solvers.models import SolveResult
 
-Status = Literal["planned", "infeasible", "clarify", "unsupported_city", "failed"]
+if TYPE_CHECKING:
+    from backend.harness.legs import LegOutcome, PlannedTransfer
+
+# "fanned_out": a multi-city trip handed to one job per leg (the worker); finish_trip ends it.
+Status = Literal[
+    "planned", "infeasible", "clarify", "suggest", "unsupported_city", "failed", "fanned_out"
+]
 Mode = Literal["full", "degraded", "basic"]
 # Why walking times are estimates: OSRM failed (a degradation), or the city has no walking graph
 # (built on demand: by design, labeled but not degraded).
@@ -88,6 +98,8 @@ Fallback = Literal[
     "database",  # the database failed after a plan existed
     "explanation",  # template instead of the model's explanation
     "basic",  # basic mode
+    "transfer",  # no transfer estimate between two legs: the arrival day kept its full window
+    "leg_basic",  # one leg of a multi-city trip couldn't be planned: a basic itinerary for it
 ]
 
 # The spec's wording, verbatim. Code puts it above every basic itinerary; the model never writes it.
@@ -128,8 +140,18 @@ class TripOutcome:
     loop: LoopResult | None = None
     relaxed: list[str] = field(default_factory=list)  # constraints given up to make the plan fit
     fallbacks: list[Fallback] = field(default_factory=list)  # each stage that fell back, once
+    # Multi-city trips (decision 13): each leg's own outcome, the transfers between them, and the
+    # cities suggested for open slots (status "suggest"). A one-city trip has one leg.
+    legs: list["LegOutcome"] = field(default_factory=list)
+    transfers: list["PlannedTransfer"] = field(default_factory=list)
+    suggestions: list[Any] = field(default_factory=list)  # backend.suggestions.score.Suggestion
     # Called with each event as it happens, so a job can stream progress (Phase 7).
     on_event: Callable[[str, str], object] | None = field(default=None, repr=False)
+    # Working state between stages, not part of the result.
+    currency: str | None = field(default=None, repr=False)  # the resolved city's prices
+    missing: list[str] = field(default_factory=list, repr=False)  # named places not found
+    budget_left: Any = field(default=None, repr=False)  # the stages' _Budget
+    hotel_id: str | None = None  # the plan's hotel
 
     @property
     def walking_times(self) -> Literal["real", "estimated"] | None:
@@ -171,9 +193,21 @@ def plan_request(
     home_currency: str | None = None,
     rates: RateTable | None = None,
     cities: OnDemandCities | None = None,
+    card: dict[str, Any] | None = None,
+    chosen: Sequence[Any] = (),
+    suggest: Any = None,
+    locate: Any = None,
+    month_left_usd: float | None = None,
+    on_legs: Callable[[int], object] | None = None,
+    fan_out: Any = None,
 ) -> TripOutcome:
     """`verification` None leaves the layer out entirely (stops are not verified, nothing is
-    degraded for it): for tests and evaluation arms. The worker always passes one."""
+    degraded for it): for tests and evaluation arms. The worker always passes one.
+
+    Multi-city (decision 13, backend/harness/legs.py): `card` is the trip card's fields (they
+    settle the cities, dates, travelers and budget), `chosen` the suggested cities the traveler
+    accepted, `suggest(constraints, ledger)` suggests cities for open slots, and
+    `locate(name, country)` finds a city in the catalogue without building it."""
     budget = _Budget(None if time_budget_seconds is None else now() + time_budget_seconds, now)
     outcome = TripOutcome(request, ledger=Ledger(cap_usd=max_cost_usd), on_event=on_event)
     outcome.home_currency = home_currency
@@ -181,33 +215,111 @@ def plan_request(
         n: prompts.load(n).id for n in ("parse", "agent", "explain", "basic")
     }
 
-    # 1. parse
+    # 1. parse (with a trip card, the card settles the cities, dates, travelers and budget)
+    import backend.harness.legs as multi
+
     try:
-        constraints = parse_request(
+        constraints: TripConstraints | None = parse_request(
             request, llm, outcome.ledger, today=today, cities=repo.city_names()
         )
     except ClarificationNeeded as asked:
-        outcome.status, outcome.question = "clarify", asked.question
-        outcome.event("parsed", f"needs clarification: {asked.question}")
-        return outcome
+        if card is None:
+            outcome.status, outcome.question = "clarify", asked.question
+            outcome.event("parsed", f"needs clarification: {asked.question}")
+            return outcome
+        constraints = None  # the card has the essentials; its notes just weren't clear
     except BudgetExceeded as exc:
         outcome.event("parsed", f"failed: {exc}")
         return outcome
     except (LLMUnavailable, psycopg.Error) as exc:
-        outcome.event("parsed", f"failed: {exc}")
-        return _basic(llm, outcome, f"parse failed: {exc}", today)
+        if card is None:
+            outcome.event("parsed", f"failed: {exc}")
+            return _basic(llm, outcome, f"parse failed: {exc}", today)
+        constraints = None
+    if card is not None:
+        constraints = multi.from_card(card, constraints)
+    assert constraints is not None
+    if chosen:
+        constraints = multi.with_chosen(constraints, chosen, locate)
     outcome.constraints = constraints
     outcome.event("parsed", constraints.model_dump_json())
+    outcome.legs = [multi.LegOutcome.waiting(1, constraints)]
+    if constraints.multi_city:
+        return multi.plan_legs(
+            outcome,
+            llm=llm,
+            repo=repo,
+            ensure_travel_times=ensure_travel_times,
+            today=today,
+            chain_options=chain_options,
+            time_budget_seconds=time_budget_seconds,
+            now=now,
+            verification=verification,
+            rates=rates,
+            cities=cities,
+            suggest=suggest,
+            locate=locate,
+            month_left_usd=month_left_usd,
+            on_legs=on_legs,
+            fan_out=fan_out,
+        )
+    plan_city(
+        outcome,
+        llm=llm,
+        repo=repo,
+        ensure_travel_times=ensure_travel_times,
+        today=today,
+        chain_options=chain_options,
+        time_budget_seconds=time_budget_seconds,
+        now=now,
+        verification=verification,
+        rates=rates,
+        cities=cities,
+        budget=budget,
+    )
+    if outcome.status in ("planned", "infeasible") and outcome.mode != "basic":
+        # 4. explain
+        outcome.explanation = _explain(llm, outcome, outcome.missing, outcome.budget_left)
+        outcome.event("rendered", f"{len(outcome.explanation)} characters")
+    multi.LegOutcome.fill_single(outcome)
+    return outcome
 
+
+def plan_city(
+    outcome: TripOutcome,
+    *,
+    llm: ChatClient,
+    repo: PlaceRepository,
+    ensure_travel_times: Callable[[Sequence[str]], object],
+    today: date,
+    chain_options: chain.ChainOptions,
+    time_budget_seconds: float | None,
+    now: Callable[[], float],
+    verification: VerifyStage | None,
+    rates: RateTable | None,
+    cities: OnDemandCities | None,
+    budget: "_Budget",
+    state: TripState | None = None,
+) -> TripOutcome:
+    """Stages 2 and 3 for one city (`outcome.constraints` already parsed): resolve the city (or
+    use `state`, already resolved), retrieve, verify and solve, widen and relax, and settle the
+    plan's mode and flags. The outcome's status ends planned or infeasible, or clarify, unsupported
+    or basic as the ladder decides. A multi-city trip runs it once per leg."""
+    constraints = outcome.constraints
+    assert constraints is not None
+    request = outcome.request
+    outcome.budget_left = budget
     # 2 and 3. resolve, retrieve and solve; a database failure here leaves nothing to plan with
     try:
-        state = _resolve(outcome, repo, ensure_travel_times, chain_options, rates, cities)
+        if state is None:
+            state = _resolve(outcome, repo, ensure_travel_times, chain_options, rates, cities)
         if state is None:
             return outcome
         if outcome.city_built:  # the build's minutes don't come out of the planning stages' time
             budget = _Budget(
                 None if time_budget_seconds is None else now() + time_budget_seconds, now
             )
+            outcome.budget_left = budget
         if verification is not None:
             stage = verification
             reserve = get_settings().stage_reserve_seconds
@@ -215,6 +327,7 @@ def plan_request(
                 s, outcome.ledger, max(0.0, budget.left() - reserve), outcome.event
             )
         missing = _resolve_named_places(state, constraints)
+        outcome.missing = missing
         if missing:
             outcome.event("retrieved", f"couldn't find named places: {', '.join(missing)}")
         _retrieve_and_solve(llm, outcome, state, request, budget)
@@ -278,10 +391,7 @@ def plan_request(
         )
     outcome.status = "planned" if state.result.status in ("optimal", "feasible") else "infeasible"
     outcome.event("solved", f"{state.result.status} via {state.result.solver}")
-
-    # 4. explain
-    outcome.explanation = _explain(llm, outcome, missing, budget)
-    outcome.event("rendered", f"{len(outcome.explanation)} characters")
+    outcome.hotel_id = state.result.hotel_id
     return outcome
 
 
@@ -427,6 +537,7 @@ def _basic(llm: ChatClient, outcome: TripOutcome, reason: str, today: date) -> T
     outcome.failure_reason = reason  # what made it basic outranks anything that only degraded it
     # Nothing matched to the database survives: basic places are never linked to real ones.
     outcome.city, outcome.result, outcome.names, outcome.reasons = None, None, {}, {}
+    outcome.transfers = []
     try:
         result = llm.chat(
             model=get_settings().llm_model_cheap,

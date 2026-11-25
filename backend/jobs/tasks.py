@@ -28,10 +28,10 @@ import psycopg
 from backend.config import get_settings
 from backend.db.session import sync_database_url
 from backend.harness.cities import OnDemandCities
-from backend.harness.orchestrator import plan_request
+from backend.harness.orchestrator import TripOutcome, plan_request
 from backend.harness.verify import VerifyStage
 from backend.jobs import store
-from backend.jobs.app import PLAN_TRIP, TRIPS_QUEUE, app
+from backend.jobs.app import FINISH_TRIP, PLAN_LEG, PLAN_TRIP, TRIPS_QUEUE, app
 from backend.llm.gateway import CallRecord, ChatClient, ChatResult, Gateway, Ledger
 from backend.rates import RateTable
 from backend.retrieval.queries import QueryEmbedder
@@ -61,7 +61,13 @@ class Planner:
     rates: Callable[[psycopg.Connection[Any]], RateTable | None] | None = None
     # Builds a city that isn't loaded, on the work connection (decision 8). None: no building.
     cities: Callable[[psycopg.Connection[Any]], OnDemandCities] | None = None
+    # Suggests cities for open slots (decision 13), on the work connection with the trip's
+    # recording client. None: no suggestions (the named cities are planned).
+    suggest: Callable[[psycopg.Connection[Any], ChatClient], Any] | None = None
     build_seconds: float = 0  # added to the job's timeout when cities can be built
+    # Plan a multi-city trip's legs in their own jobs, at once (decision 13). False: one after
+    # another in the trip's job (tests, and a worker without spare capacity).
+    fan_out: bool = False
 
     @property
     def job_seconds(self) -> float:
@@ -73,12 +79,42 @@ async def plan_trip(trip_id: str) -> None:
     await run_trip(trip_id, await asyncio.to_thread(shared_planner))
 
 
+class _Deadline:
+    """The job's time limit. It starts at the planner's job_seconds; a multi-city trip extends it
+    once it knows its legs (each gets the time a one-city trip gets: decision 13), so a one-city
+    trip keeps exactly the limit it had."""
+
+    def __init__(self, seconds: float, clock: Callable[[], float]):
+        self.limit, self.started, self.clock = seconds, clock(), clock
+        self._lock = threading.Lock()
+
+    def extend(self, seconds: float) -> None:
+        with self._lock:
+            self.limit += seconds
+
+    def left(self) -> float:
+        with self._lock:
+            return self.started + self.limit - self.clock()
+
+
 async def run_trip(trip_id: str, planner: Planner) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = _Deadline(planner.job_seconds, loop.time)
+    work = asyncio.ensure_future(asyncio.to_thread(plan_once, trip_id, planner, deadline.extend))
     try:
-        await asyncio.wait_for(asyncio.to_thread(plan_once, trip_id, planner), planner.job_seconds)
+        while not work.done():
+            left = deadline.left()
+            if left <= 0:
+                raise TimeoutError
+            await asyncio.wait({work}, timeout=left)
+        legs = work.result()
+        for sequence in legs:  # a multi-city trip: one job per leg, planned at once
+            await app.configure_task(PLAN_LEG, queue=TRIPS_QUEUE).defer_async(
+                trip_id=trip_id, sequence=sequence
+            )
         return
     except TimeoutError:
-        reason = f"planning took longer than {planner.job_seconds:g}s"
+        reason = f"planning took longer than {deadline.limit:g}s"
     except Exception as exc:
         logger.exception("trip %s failed", trip_id)
         reason = f"{type(exc).__name__}: {exc}"
@@ -87,18 +123,27 @@ async def run_trip(trip_id: str, planner: Planner) -> None:
     await asyncio.to_thread(_fail, trip_id, reason, planner)
 
 
-def plan_once(trip_id: str, planner: Planner) -> None:
+def plan_once(
+    trip_id: str, planner: Planner, extend: Callable[[float], object] | None = None
+) -> list[int]:
+    """Plan the trip; for a multi-city trip handed to one job per leg, the legs to queue."""
+    fanned: list[int] = []
+
+    def fan_out(outcome: TripOutcome, works: list[Any]) -> None:
+        if store.save_fan_out(db, trip_id, outcome, works):
+            fanned.extend(w.leg.sequence for w in works)
+
     with planner.status_connection() as db:
         request = store.start(db, trip_id)
         if request is None:
             logger.info("trip %s is not waiting to run; skipping", trip_id)
-            return
+            return []
         left = planner.monthly_budget_usd - store.month_spend_usd(db)
         if left <= 0:
             store.fail(
                 db, trip_id, f"the ${planner.monthly_budget_usd:.2f} monthly budget is spent"
             )
-            return
+            return []
 
         llm = RecordingLLM(planner.llm, lambda call: store.record_call(db, trip_id, call))
         rates = None
@@ -107,11 +152,13 @@ def plan_once(trip_id: str, planner: Planner) -> None:
                 rates = planner.rates(db)
             except psycopg.Error:
                 logger.exception("couldn't read exchange rates; planning without them")
+        card, chosen = store.trip_inputs(db, trip_id)
         with planner.work_connection() as work:
+            repo = PlaceRepository(work, planner.embedder)
             outcome = plan_request(
                 request,
                 llm,
-                PlaceRepository(work, planner.embedder),
+                repo,
                 planner.ensure_travel_times(work),
                 today=planner.today(),
                 max_cost_usd=min(planner.trip_budget_usd, left),
@@ -122,12 +169,198 @@ def plan_once(trip_id: str, planner: Planner) -> None:
                 rates=rates,
                 cities=None if planner.cities is None else planner.cities(work),
                 verification=None if planner.verification is None else planner.verification(llm),
+                card=card,
+                chosen=chosen,
+                suggest=None if planner.suggest is None else planner.suggest(work, llm),
+                locate=repo.locate,
+                month_left_usd=left,
+                # Each leg after the first gets a one-city trip's time (decision 13).
+                on_legs=None
+                if extend is None or planner.fan_out
+                else lambda legs: extend((legs - 1) * planner.job_seconds),
+                fan_out=fan_out if planner.fan_out else None,
             )
+        if outcome.status == "fanned_out":
+            return fanned
         if outcome.status == "failed":
             reason = outcome.events[-1][1] if outcome.events else "planning failed"
             store.fail(db, trip_id, reason, outcome.fallbacks)
         elif not store.save_outcome(db, trip_id, outcome):
             logger.warning("trip %s finished after it was marked failed; result dropped", trip_id)
+    return []
+
+
+# --- a multi-city trip's legs, each its own job, then the join (decision 13) ---------------------
+
+
+@app.task(name=PLAN_LEG, queue=TRIPS_QUEUE)
+async def plan_leg(trip_id: str, sequence: int) -> None:
+    await run_leg_job(trip_id, sequence, await asyncio.to_thread(shared_planner))
+
+
+@app.task(name=FINISH_TRIP, queue=TRIPS_QUEUE)
+async def finish_trip(trip_id: str) -> None:
+    await run_finish(trip_id, await asyncio.to_thread(shared_planner))
+
+
+async def run_leg_job(trip_id: str, sequence: int, planner: Planner) -> None:
+    """Plan one leg, within a one-city trip's time limit; the last leg to finish queues the join.
+    A leg that fails is recorded as failed and still counts, so the trip always finishes."""
+    try:
+        last = await asyncio.wait_for(
+            asyncio.to_thread(leg_once, trip_id, sequence, planner), planner.job_seconds
+        )
+    except Exception as exc:  # its time limit included: the rest of the trip goes on
+        if not isinstance(exc, TimeoutError):
+            logger.exception("leg %s of trip %s failed", sequence, trip_id)
+        reason = (
+            f"planning this city took longer than {planner.job_seconds:g}s"
+            if isinstance(exc, TimeoutError)
+            else f"{type(exc).__name__}: {exc}"
+        )
+        last = await asyncio.to_thread(_leg_failed, trip_id, sequence, reason, planner)
+    if last:
+        await app.configure_task(FINISH_TRIP, queue=TRIPS_QUEUE).defer_async(trip_id=trip_id)
+
+
+def _leg_failed(trip_id: str, sequence: int, reason: str, planner: Planner) -> bool | None:
+    with planner.status_connection() as db:
+        store.record_event(db, trip_id, "degraded", f"city {sequence}: {reason}")
+        return store.leg_failed(db, trip_id, sequence, reason)
+
+
+def leg_once(trip_id: str, sequence: int, planner: Planner) -> bool | None:
+    """Plan leg `sequence` of a fanned-out trip and save it. Whether it was the last to finish."""
+    import time as clock
+
+    from backend.harness import legs
+    from backend.harness.orchestrator import AGENT_CHAIN
+    from backend.money import Money
+
+    settings = get_settings()
+    with planner.status_connection() as db:
+        claimed = store.leg_work(db, trip_id, sequence)
+        if claimed is None:
+            return None
+        row, trip = claimed
+        left = planner.monthly_budget_usd - store.month_spend_usd(db)
+        if left <= 0:
+            return store.leg_failed(db, trip_id, sequence, "the monthly budget is spent")
+        llm = RecordingLLM(planner.llm, lambda call: store.record_call(db, trip_id, call))
+        rates = None
+        if planner.rates is not None:
+            try:
+                rates = planner.rates(db)
+            except psycopg.Error:
+                logger.exception("couldn't read exchange rates; planning without them")
+        budget = row["budget"]
+        leg = legs.LegOutcome(
+            row["sequence"],
+            row["name"],
+            row["start_date"],
+            row["nights"],
+            budget=None if budget is None else Money(int(budget[0]), budget[1]),
+        )
+        work = legs.LegWork.from_json(leg, row["inputs"])
+        with planner.work_connection() as conn:
+            sub = legs.run_leg(
+                work,
+                llm=llm,
+                ledger=Ledger(cap_usd=min(settings.llm_leg_budget_usd, left)),
+                repo=PlaceRepository(conn, planner.embedder),
+                ensure_travel_times=planner.ensure_travel_times(conn),
+                today=planner.today(),
+                chain_options=AGENT_CHAIN,
+                time_budget_seconds=planner.timeout_seconds * 0.9,
+                now=clock.monotonic,
+                verification=None if planner.verification is None else planner.verification(llm),
+                rates=rates,
+                cities=None if planner.cities is None else planner.cities(conn),
+                on_event=lambda stage, detail: store.record_event(db, trip_id, stage, detail),
+                home_currency=trip["home_currency"],
+            )
+        return store.save_leg(db, trip_id, sequence, sub, leg, legs.leg_facts(sub, leg))
+
+
+async def run_finish(trip_id: str, planner: Planner) -> None:
+    try:
+        await asyncio.wait_for(asyncio.to_thread(finish_once, trip_id, planner), FINISH_SECONDS)
+        return
+    except TimeoutError:
+        reason = f"joining the cities took longer than {FINISH_SECONDS:g}s"
+    except Exception as exc:
+        logger.exception("joining trip %s failed", trip_id)
+        reason = f"{type(exc).__name__}: {exc}"
+    await asyncio.to_thread(_fail, trip_id, reason, planner)
+
+
+# Room for the explanation call (LLM_TIMEOUT_SECONDS) and the writes around it.
+FINISH_SECONDS = 150.0
+
+
+def finish_once(trip_id: str, planner: Planner) -> None:
+    """Join a fanned-out trip once every leg is planned: one status, mode and explanation."""
+    import time as clock
+
+    from backend.harness import legs
+    from backend.harness.constraints import TripConstraints
+    from backend.harness.orchestrator import _Budget
+    from backend.money import format_minor
+
+    settings = get_settings()
+    with planner.status_connection() as db:
+        data = store.fan_in(db, trip_id)
+        if data is None:
+            return
+        left = planner.monthly_budget_usd - store.month_spend_usd(db)
+        llm = RecordingLLM(planner.llm, lambda call: store.record_call(db, trip_id, call))
+        outcome = TripOutcome(
+            data["request"],
+            ledger=Ledger(cap_usd=max(0.0, min(settings.llm_trip_overhead_usd, left))),
+            on_event=lambda stage, detail: store.record_event(db, trip_id, stage, detail),
+        )
+        trip = next((leg["trip"] for leg in data["legs"] if leg["trip"]), None)
+        outcome.constraints = None if trip is None else TripConstraints.model_validate(trip)
+        summary = legs.fan_in_summary(data["legs"], data["fallbacks"])
+        outcome.fallbacks = summary["fallbacks"]
+        explanation = None
+        if summary["status"] != "failed":
+            transfers = [
+                {
+                    "from": a,
+                    "to": b,
+                    "date": str(day),
+                    "mode": mode,
+                    "minutes": minutes,
+                    "price_per_traveler": None
+                    if price is None
+                    else format_minor(int(price), currency),
+                }
+                for a, b, day, mode, minutes, price, currency in data["transfers"]
+            ]
+            explanation = legs.explain_trip(
+                llm,
+                outcome,
+                [leg["facts"] for leg in data["legs"]],
+                transfers,
+                _Budget(clock.monotonic() + settings.llm_timeout_seconds + 5, clock.monotonic),
+            )
+            store.record_event(db, trip_id, "rendered", f"{len(explanation)} characters")
+        if summary["status"] == "failed":
+            store.fail(db, trip_id, summary["failure_reason"] or "no city could be planned")
+            return
+        store.finish_fan_out(
+            db,
+            trip_id,
+            status=summary["status"],
+            mode=summary["mode"],
+            fallbacks=outcome.fallbacks,
+            failure_reason=summary["failure_reason"],
+            walking_times=summary["walking_times"],
+            binding=summary["binding"],
+            explanation=explanation,
+            fx_rate_date=summary["fx_rate_date"],
+        )
 
 
 @dataclass
@@ -170,10 +403,11 @@ def _planner() -> Planner:
     from timezonefinder import TimezoneFinder
 
     from backend.breaker import CircuitBreaker
+    from backend.jobs.suggesting import suggester
     from backend.pipeline.matrix import ensure_walking_times
     from backend.rates import current_rates, fetch_open_er_api
     from backend.retrieval.queries import local_embedder
-    from backend.verification.verifier import EvidenceCache
+    from backend.verification.verifier import SharedEvidenceCache
 
     settings = get_settings()
     # one per router (walking graph)
@@ -181,7 +415,10 @@ def _planner() -> Planner:
     # Verification: one breaker per provider and one evidence cache, shared by every trip; each
     # trip gets its own provider, built on its recording client.
     verify_breakers: dict[str, CircuitBreaker] = {}
-    evidence = EvidenceCache()
+    # Shared through Postgres by every worker and kept across restarts (decision 13, finding 3).
+    evidence = SharedEvidenceCache(
+        connect=lambda: psycopg.connect(sync_database_url(), autocommit=True)
+    )
     fx_breaker = CircuitBreaker.from_settings()
     embedder = local_embedder()
     # On-demand cities: one HTTP client and timezone index per process, shared by every build.
@@ -223,6 +460,12 @@ def _planner() -> Planner:
         rates=lambda conn: current_rates(conn, fetch_open_er_api, fx_breaker),
         cities=cities,
         build_seconds=settings.on_demand_build_seconds,
+        fan_out=True,
+        suggest=suggester(
+            httpx.Client(timeout=20),
+            embedder.embed,
+            embedder.encode_documents,
+        ),
     )
 
 

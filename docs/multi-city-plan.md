@@ -1,6 +1,50 @@
 # Multi-city trips: the build plan, and a review of the backend
 
-Decision 13, proposed 2026-11-23. Nothing here is built yet.
+Decision 13, proposed and built 2026-11-23 (PR #68), apart from what "Not built yet" lists.
+
+## What PR #68 built, and what it didn't
+
+**Built:**
+- Legs, transfers, suggested cities, country research, transfer estimates and a shared evidence
+  cache in the database (migration 0023, with every old trip backfilled as one leg).
+- Parse prompt v5 (legs, open slots, "N days" is N−1 nights, plus a rule that enforces it), the
+  trip card's fields settling the basics, and chosen suggestions added in the shortest order.
+- Per-date day windows in both solvers; the arrival day starts an hour after the transfer lands.
+- `backend/harness/legs.py`: suggest and stop, resolve every city, estimate transfers, share the
+  budget (transfers first, then by nights, fixed up front), plan each leg through the one-city
+  steps, join, and one explanation (prompt `explain_trip`). A leg that fails gets a basic plan for
+  its own days only.
+- **One job per leg (A5):** the trip's job prepares the legs and queues a `plan_leg` job for each,
+  so the cities plan at the same time, each on its own worker with its own time limit, $0.60 cap
+  and verification round. A city not loaded yet is built by its own leg's job, so builds run at
+  once too. The last leg to finish queues `finish_trip`, which explains the trip and marks it done.
+  A leg whose job fails is recorded as failed and the trip still finishes. Five trip workers
+  (`TRIP_WORKERS`), one per city of the largest trip. Tests, the command line and evaluation plan
+  the legs one after another in a single job, through the same functions.
+- A one-city trip keeps its $1 cap, its time limit and its single job unchanged.
+- City suggestions from Wikivoyage's country lists, Wikidata and the catalogue, with one cheap
+  call for the wording; the public catalogue endpoints; the trip card, the suggestions panel, leg
+  tabs and transfer cards in the frontend.
+- Quick wins: stuck trips are recovered when read, evidence is shared through Postgres, and the
+  "N days" rule.
+
+**Checked live:** New Orleans then Baton Rouge, two nights each: planned in 135 s for $0.36, a bus
+estimate of 3 h 15 that moved Baton Rouge's first day to 14:26, each city with its own hotel and
+live checks. "Tokyo plus two more": Kyoto, Osaka and Kanazawa suggested in 47 s for $0.03, with
+nothing built.
+
+**Not built yet:**
+- Budget savings don't carry from one city to the next: the legs plan at once, so shares are
+  fixed by nights up front (prices are mostly unknown, so carrying rarely applied anyway).
+- A city that's ambiguous or can't be found, when it isn't loaded, is found out in its own leg's
+  job, which gives it a basic plan instead of asking which one was meant.
+- Up to five unseen cities can build at once against the public map servers, more than the
+  two the plan suggested for politeness.
+- Transfer sources v2 (A8): estimates are the distance model only. Ferries are never chosen.
+- Region-level research: suggestions read only the country's Wikivoyage article, so "Louisiana
+  plus two more" gets cities from the whole country.
+- Multi-city evaluation cases and checker changes (A13), and the 30-case replay gate.
+- Model routing by stage (B2, findings 1 and 2) needs a paid evaluation run first.
 
 Decision 10 settled *what* a multi-city trip is: an ordered list of legs, up to 5 legs and 21
 nights, with estimated ground and air transfers, a budget per leg or shared out by the planner, and

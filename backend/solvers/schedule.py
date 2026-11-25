@@ -37,7 +37,7 @@ def start_intervals(
 ) -> list[Interval]:
     """When a visit to `candidate` may start on `day` (inside `slot`, if given): sorted,
     non-overlapping, possibly empty."""
-    day_start, day_end = trip.day_start, trip.day_end
+    day_start, day_end = trip.window(day)
     if slot is not None:
         day_start, day_end = max(day_start, slot.start), min(day_end, slot.end)
     intervals = []
@@ -51,7 +51,8 @@ def start_intervals(
 
 def open_during_day(candidate: Candidate, day: date, trip: TripSpec) -> bool:
     """Whether any window overlaps the day at all, regardless of visit length or meal slots."""
-    return any(_overlaps(w, trip.day_start, trip.day_end) for w in candidate.windows.get(day, ()))
+    start, end = trip.window(day)
+    return any(_overlaps(w, start, end) for w in candidate.windows.get(day, ()))
 
 
 def earliest_start(intervals: Sequence[Interval], arrival: Minutes) -> Minutes | None:
@@ -75,7 +76,8 @@ def forward_pass(
     taken = [s.name for s in slots if s is not None]
     if len(taken) != len(set(taken)):
         return None  # two meals in one slot
-    now, here, travel_total = trip.day_start, hotel.place_id, 0
+    now, day_end = trip.window(day)
+    here, travel_total = hotel.place_id, 0
     stops = []
     for candidate, slot in zip(order, slots, strict=True):
         if candidate.meal and trip.meals and slot is None:
@@ -90,7 +92,7 @@ def forward_pass(
         stops.append(PlannedStop(candidate.place_id, start, end, walk, slot.name if slot else None))
         now, here, travel_total = end, candidate.place_id, travel_total + walk
     back = matrix.minutes(here, hotel.place_id)
-    if back is None or now + back > trip.day_end:
+    if back is None or now + back > day_end:
         return None
     return PlannedDay(day, hotel.place_id, tuple(stops), travel_total + back)
 

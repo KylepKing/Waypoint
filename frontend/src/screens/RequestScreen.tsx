@@ -15,6 +15,7 @@ import {
 import { useRef, useState } from "react";
 
 import { createTrip, type TripAccepted } from "../api";
+import { TripCard } from "../trip/TripCard";
 
 const MAX_CHARS = 600;
 const MIN_CHARS = 12;
@@ -72,6 +73,9 @@ interface Props {
 
 export function RequestScreen({ initial, onQueued }: Props) {
   const [request, setRequest] = useState(initial);
+  // The trip card is the way in; the free-text box stays one tap away (and opens by itself when
+  // coming back to edit a trip that was written in words).
+  const [words, setWords] = useState(initial.trim() !== "");
   // One key per version of the text, so a double click doesn't queue the same trip twice.
   const key = useRef({ text: "", value: crypto.randomUUID() });
   const submit = useMutation({
@@ -96,10 +100,26 @@ export function RequestScreen({ initial, onQueued }: Props) {
             <span className="italic text-coral">We'll plot the route.</span>
           </h1>
           <p className="mt-5 max-w-xl text-lg leading-relaxed text-ink-2/80">
-            Describe it the way you'd text a friend, for any city. Waypoint turns it into a day-by-day plan
-            where every stop is open when you arrive and the total lands under your budget.
+            {words
+              ? "Describe it the way you'd text a friend, for any city."
+              : "Pick a country and the cities you want, for one city or several."}{" "}
+            Waypoint turns it into a day-by-day plan where every stop is open when you arrive and the total lands
+            under your budget.
           </p>
 
+          {!words ? (
+            <>
+              <TripCard onQueued={onQueued} />
+              <button
+                type="button"
+                onClick={() => setWords(true)}
+                className="mt-3 text-sm text-muted underline hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-sea"
+              >
+                Write it in words instead
+              </button>
+            </>
+          ) : (
+          <>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -162,6 +182,15 @@ export function RequestScreen({ initial, onQueued }: Props) {
               </p>
             )}
           </form>
+          <button
+            type="button"
+            onClick={() => setWords(false)}
+            className="mt-3 text-sm text-muted underline hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-sea"
+          >
+            Use the trip card instead
+          </button>
+          </>
+          )}
 
           <ul className="mt-8 grid gap-3 sm:grid-cols-2">
             {GUARANTEES.map(({ title, detail, icon: Icon, tone }) => (
