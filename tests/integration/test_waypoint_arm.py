@@ -104,10 +104,11 @@ def test_an_infeasible_plan_is_a_refusal_with_its_reason(
     assert output.reason is not None and output.reason.startswith("budget:")
 
 
-def test_a_clarifying_question_is_a_failed_run(
+def test_a_clarifying_question_is_reported_as_one(
     conn: psycopg.Connection[Any], city: dict[str, str]
 ) -> None:
     asked = {**PARSED, "status": "clarify", "question": "Which dates?"}
     waypoint, _ = arm(conn, [as_json(asked)])
     output = waypoint.run(CASE)
-    assert output.mode == "failed" and output.reason == "clarify: Which dates?"
+    # Not a plan, so a case expecting one fails; a case expecting a question passes.
+    assert output.mode == "clarify" and output.reason == "Which dates?" and output.plan is None

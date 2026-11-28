@@ -1,0 +1,27 @@
+{
+  "id": "mc-medium-baton-rouge-first",
+  "difficulty": "medium",
+  "snapshot_date": "2026-10-13",
+  "request": "One night in Baton Rouge, then three nights in New Orleans, starting January 14. Just me, about $1,000, and I want live jazz.",
+  "trip": {
+    "city": "baton-rouge-us",
+    "travelers": 1,
+    "budget_cents": 100000,
+    "start_date": "2027-01-14",
+    "nights": 4,
+    "legs": [
+      {
+        "city": "baton-rouge-us",
+        "nights": 1
+      },
+      {
+        "city": "new-orleans",
+        "nights": 3
+      }
+    ]
+  },
+  "interests": [
+    "live jazz"
+  ],
+  "notes": "Multi-city, the order reversed: the arrival day is New Orleans' first."
+}

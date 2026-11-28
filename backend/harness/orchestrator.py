@@ -152,6 +152,7 @@ class TripOutcome:
     missing: list[str] = field(default_factory=list, repr=False)  # named places not found
     budget_left: Any = field(default=None, repr=False)  # the stages' _Budget
     hotel_id: str | None = None  # the plan's hotel
+    use_agent: bool = field(default=True, repr=False)  # settings.planner_use_agent
 
     @property
     def walking_times(self) -> Literal["real", "estimated"] | None:
@@ -200,6 +201,7 @@ def plan_request(
     month_left_usd: float | None = None,
     on_legs: Callable[[int], object] | None = None,
     fan_out: Any = None,
+    use_agent: bool | None = None,
 ) -> TripOutcome:
     """`verification` None leaves the layer out entirely (stops are not verified, nothing is
     degraded for it): for tests and evaluation arms. The worker always passes one.
@@ -210,6 +212,7 @@ def plan_request(
     `locate(name, country)` finds a city in the catalogue without building it."""
     budget = _Budget(None if time_budget_seconds is None else now() + time_budget_seconds, now)
     outcome = TripOutcome(request, ledger=Ledger(cap_usd=max_cost_usd), on_event=on_event)
+    outcome.use_agent = get_settings().planner_use_agent if use_agent is None else use_agent
     outcome.home_currency = home_currency
     outcome.prompt_versions = {
         n: prompts.load(n).id for n in ("parse", "agent", "explain", "basic")
@@ -482,7 +485,13 @@ def _retrieve_and_solve(
     llm: ChatClient, outcome: TripOutcome, state: TripState, request: str, budget: _Budget
 ) -> None:
     """The agent loop, else a deterministic retrieval solved directly. Leaves state.result set
-    unless there was nothing to solve with."""
+    unless there was nothing to solve with. With use_agent off, the deterministic retrieval is the
+    plan, not a fallback (decision 13, finding 1)."""
+    if not outcome.use_agent:
+        outcome.event("retrieved", "one search per interest, plus food and lodging")
+        _fallback_retrieval(state, state.constraints)
+        solve_itinerary(state, {})
+        return
     agent_seconds = budget.agent_seconds()
     if agent_seconds <= 0:
         outcome.degrade("no time left for the agent loop", "agent")

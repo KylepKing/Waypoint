@@ -218,3 +218,26 @@ def test_named_places_resolve_by_spelling_then_by_meaning(
     assert by_meaning is not None and by_meaning.id == city["Old Harbour Museum"]
     # Means nothing in particular: no confident match, so not resolved.
     assert resolve_place(repo, "lakeside", "somewhere nice") is None
+
+
+def test_without_the_agent_the_deterministic_retrieval_is_the_plan(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    """Decision 13, finding 1: no agent calls at all, and the plan is full, not degraded."""
+    llm = FakeLLM([as_json(PARSED), text("Jazz and history, with Blue Note Cellar.")])
+    repo = PlaceRepository(conn, TopicEmbedder())
+    outcome = plan_request(
+        REQUEST,
+        llm,
+        repo,
+        straight_line_times(conn),
+        today=date(2031, 6, 1),
+        max_cost_usd=1.0,
+        use_agent=False,
+    )
+    assert outcome.status == "planned" and outcome.mode == "full"
+    assert [c.purpose for c in outcome.ledger.calls] == ["parse", "explain"]
+    assert ("retrieved", "one search per interest, plus food and lodging") in outcome.events
+    assert outcome.result is not None
+    visited = {s.place_id for d in outcome.result.days for s in d.stops}
+    assert city["Blue Note Cellar"] in visited

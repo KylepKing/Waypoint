@@ -12,6 +12,10 @@ Violations (each makes the plan fail):
                   outside the requested day_start-day_end, a must-include place left out, or a
                   must-avoid place put in (each only when the request states it)
 
+A multi-city trip (decision 13): each day's places are looked up in the city that day falls in,
+with that day's hotel; transfers count toward the budget; and on a transfer's date no stop may
+start before the traveler arrives (a travel violation).
+
 The checker gives the benefit of the doubt only where the database can't settle it, and says so
 in `unverified` rather than passing silently: a place with no recorded hours, a pair with no known
 travel time, a cost nobody knows. A name that matches several places (a chain) passes a check if
@@ -75,12 +79,15 @@ class _Checker:
     reference: Reference
     violations: list[Violation] = field(default_factory=list)
     unverified: list[str] = field(default_factory=list)
+    _hotels: dict[tuple[str, str, uuid.UUID | None], list[PlaceFacts]] = field(default_factory=dict)
 
     def run(self) -> Report:
-        hotel = self._resolve_hotel()
+        hotels = {day.date: self._resolve_hotel(day) for day in self.plan.days}
+        if self.plan.hotel is not None and not self.plan.days:
+            self._resolve_hotel(None)
         days = [(day, [self._resolve(day, stop) for stop in day.stops]) for day in self.plan.days]
         ids = {p.id for _, stops in days for found in stops for p in found}
-        ids |= {p.id for p in hotel}
+        ids |= {p.id for found in hotels.values() for p in found}
         self.reference.prefetch(sorted(ids, key=str), self.request.travel_mode)
 
         travel: dict[date, float | None] = {}
@@ -89,36 +96,58 @@ class _Checker:
                 day.stops, resolved, _timeline(day.stops), strict=True
             ):
                 self._check_hours(day.date, stop, found, start, end)
-            travel[day.date] = self._check_travel(day, resolved, hotel)
-        cost = self._check_budget(days, hotel)
+            travel[day.date] = self._check_travel(day, resolved, hotels[day.date])
+        self._check_arrivals()
+        cost = self._check_budget(days, hotels)
         self._check_constraints(days)
         return Report(tuple(self.violations), tuple(self.unverified), travel, cost)
+
+    def _check_arrivals(self) -> None:
+        """On a transfer's date, nothing before the traveler arrives."""
+        for t in self.plan.transfers:
+            for day in self.plan.days:
+                if day.date != t.date:
+                    continue
+                for stop in day.stops:
+                    if stop.arrival < t.arrive:
+                        self._violate(
+                            "travel",
+                            f"starts {stop.arrival:%H:%M}, before arriving from {t.from_city}"
+                            f" at {t.arrive:%H:%M}",
+                            day.date,
+                            stop.name,
+                        )
 
     # --- resolving names to places ---------------------------------------------------------------
 
     def _resolve(self, day: PlannedDay, stop: PlannedStop) -> list[PlaceFacts]:
-        found = self._lookup(stop.name, stop.place_id)
+        city = self.request.city_on(day.date)
+        found = self._lookup(city, stop.name, stop.place_id)
         if not found:
             what = f"place_id {stop.place_id}" if stop.place_id else "no place by that name"
-            self._violate("hallucinated", f"{what} in {self.request.city}", day.date, stop.name)
+            self._violate("hallucinated", f"{what} in {city}", day.date, stop.name)
         return found
 
-    def _resolve_hotel(self) -> list[PlaceFacts]:
-        hotel = self.plan.hotel
+    def _resolve_hotel(self, day: PlannedDay | None) -> list[PlaceFacts]:
+        """The day's hotel (its own, else the plan's), looked up in the day's city; each hotel is
+        reported missing once."""
+        hotel = (day.hotel if day is not None else None) or self.plan.hotel
         if hotel is None:
             return []
-        found = self._lookup(hotel.name, hotel.place_id)
-        if not found:
-            self._violate(
-                "hallucinated", f"hotel not found in {self.request.city}", None, hotel.name
-            )
-        return found
+        city = self.request.city if day is None else self.request.city_on(day.date)
+        key = (city, hotel.name, hotel.place_id)
+        if key not in self._hotels:
+            found = self._lookup(city, hotel.name, hotel.place_id)
+            if not found:
+                self._violate("hallucinated", f"hotel not found in {city}", None, hotel.name)
+            self._hotels[key] = found
+        return self._hotels[key]
 
-    def _lookup(self, name: str, place_id: uuid.UUID | None) -> list[PlaceFacts]:
+    def _lookup(self, city: str, name: str, place_id: uuid.UUID | None) -> list[PlaceFacts]:
         if place_id is not None:
-            place = self.reference.place(self.request.city, place_id)
+            place = self.reference.place(city, place_id)
             return [place] if place else []
-        return self.reference.places_named(self.request.city, name)
+        return self.reference.places_named(city, name)
 
     # --- hours ----------------------------------------------------------------------------------
 
@@ -193,18 +222,29 @@ class _Checker:
     # --- budget ---------------------------------------------------------------------------------
 
     def _check_budget(
-        self, days: list[tuple[PlannedDay, list[list[PlaceFacts]]]], hotel: list[PlaceFacts]
+        self,
+        days: list[tuple[PlannedDay, list[list[PlaceFacts]]]],
+        hotels: dict[date, list[PlaceFacts]],
     ) -> int | None:
         known, unknown = 0, []
         travelers = self.request.travelers
-        if self.plan.hotel is not None:
-            per_night = self.plan.hotel.cost_cents_per_night
+        for day in self.plan.days:  # each night at that day's hotel
+            hotel = day.hotel or self.plan.hotel
+            if hotel is None:
+                continue
+            per_night = hotel.cost_cents_per_night
             if per_night is None:
-                per_night = _cheapest_price(hotel)
+                per_night = _cheapest_price(hotels.get(day.date, []))
             if per_night is None:
-                unknown.append(f"hotel {self.plan.hotel.name}")
+                if f"hotel {hotel.name}" not in unknown:
+                    unknown.append(f"hotel {hotel.name}")
             else:
-                known += per_night * len(self.plan.days)
+                known += per_night
+        for t in self.plan.transfers:
+            if t.cost_cents is None:
+                unknown.append(f"transfer {t.from_city} -> {t.to_city}")
+            else:
+                known += t.cost_cents * travelers
         for day, resolved in days:
             for stop, found in zip(day.stops, resolved, strict=True):
                 price = stop.cost_cents if stop.cost_cents is not None else _cheapest_price(found)
@@ -255,13 +295,15 @@ class _Checker:
 
         visited = {p.id for _, resolved in days for found in resolved for p in found}
         for name in req.must_include:
-            wanted_places = self.reference.places_named(req.city, name)
+            wanted_places = [
+                p for city in req.cities for p in self.reference.places_named(city, name)
+            ]
             if not wanted_places:
                 self.unverified.append(f"must-include {name!r}: no such place to look for")
             elif not any(p.id in visited for p in wanted_places):
                 self._violate("constraint", f"must-include {name!r} is not in the plan")
         for name in req.must_avoid:
-            avoided = self.reference.places_named(req.city, name)
+            avoided = [p for city in req.cities for p in self.reference.places_named(city, name)]
             if not avoided:
                 self.unverified.append(f"must-avoid {name!r}: no such place to look for")
             for day, resolved in days:

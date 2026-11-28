@@ -1,0 +1,32 @@
+{
+  "id": "mc-hard-must-include",
+  "difficulty": "hard",
+  "snapshot_date": "2026-10-13",
+  "request": "Two nights in New Orleans then one night in Baton Rouge from February 18, two of us, $1,200. We love jazz, history and Creole food, and we must see Preservation Hall.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 120000,
+    "start_date": "2027-02-18",
+    "nights": 3,
+    "must_include": [
+      "Preservation Hall"
+    ],
+    "legs": [
+      {
+        "city": "new-orleans",
+        "nights": 2
+      },
+      {
+        "city": "baton-rouge-us",
+        "nights": 1
+      }
+    ]
+  },
+  "interests": [
+    "jazz",
+    "history",
+    "Creole food"
+  ],
+  "notes": "Multi-city with a named place, resolved in its own leg's city."
+}

@@ -46,6 +46,9 @@ class EvalCase(BaseModel):
     trip: TripRequest  # what it means: the constraints a plan is checked against
     interests: list[str] = []  # the soft preferences in the request, for the planner
     expect_feasible: bool = True
+    # What a correct answer is: a plan (the default), or stopping to ask (several cities with no
+    # split, a city that can't be told apart), or suggesting cities for open slots (decision 13).
+    expect: Literal["plan", "clarify", "suggest"] = "plan"
     notes: str = ""
 
 
@@ -80,25 +83,31 @@ def structural_problems(case: EvalCase) -> list[str]:
         problems.append("hard cases have 3+ preferences and at least one must-include place")
     if trip.start_date is not None and trip.start_date < case.snapshot_date:
         problems.append("the trip starts before the data snapshot it is pinned to")
+    if trip.legs:
+        if trip.legs[0].city != trip.city:
+            problems.append("a multi-city case's city is its first leg's")
+        if trip.nights is not None and sum(leg.nights for leg in trip.legs) != trip.nights:
+            problems.append("the legs' nights must add up to the trip's")
     return problems
 
 
 def database_problems(case: EvalCase, conn: psycopg.Connection[Any]) -> list[str]:
-    """Problems only the database can show: is the city loaded at this snapshot, and does every
-    place the case names exist there (unambiguously)."""
-    row = conn.execute(
-        "SELECT snapshot_date FROM cities WHERE slug = %s", (case.trip.city,)
-    ).fetchone()
-    if row is None:
-        return [f"city {case.trip.city!r} is not loaded"]
+    """Problems only the database can show: is every city loaded at this snapshot, and does every
+    place the case names exist in one of them (unambiguously)."""
     problems = []
-    if row[0] != case.snapshot_date:
-        problems.append(f"pinned to snapshot {case.snapshot_date}, database has {row[0]}")
+    for city in case.trip.cities:
+        row = conn.execute("SELECT snapshot_date FROM cities WHERE slug = %s", (city,)).fetchone()
+        if row is None:
+            return [f"city {city!r} is not loaded"]
+        if row[0] != case.snapshot_date:
+            problems.append(
+                f"{city}: pinned to snapshot {case.snapshot_date}, database has {row[0]}"
+            )
     reference = DbReference(conn, fill_travel_times=False)
     for name in [*case.trip.must_include, *case.trip.must_avoid]:
-        found = reference.places_named(case.trip.city, name)
+        found = [p for city in case.trip.cities for p in reference.places_named(city, name)]
         if not found:
-            problems.append(f"names {name!r}, which isn't in {case.trip.city}")
+            problems.append(f"names {name!r}, which isn't in {', '.join(case.trip.cities)}")
         elif len(found) > 1:
             problems.append(f"{name!r} matches {len(found)} places; use the exact name")
     return problems

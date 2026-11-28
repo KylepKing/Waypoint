@@ -46,9 +46,12 @@ class CaseResult:
     expect_feasible: bool
     output: ArmOutput
     report: Report | None  # None when there was no plan to check
+    expect: str = "plan"  # plan | clarify | suggest (eval/dataset.py)
 
     @property
     def passed(self) -> bool:
+        if self.expect in ("clarify", "suggest"):
+            return self.output.mode == self.expect
         if not self.expect_feasible:
             return self.output.mode == "infeasible"
         return self.report is not None and self.report.passed
@@ -172,7 +175,13 @@ def run(
                 on_spend(output.cost_usd, {"arm": arm.name, "case": case.id})
             report = check(output.plan, case.trip, reference) if output.plan else None
             result = CaseResult(
-                arm.name, case.id, case.difficulty, case.expect_feasible, output, report
+                arm.name,
+                case.id,
+                case.difficulty,
+                case.expect_feasible,
+                output,
+                report,
+                case.expect,
             )
             summary.results.append(result)
             if lines is not None:

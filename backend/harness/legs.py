@@ -340,6 +340,7 @@ def plan_legs(
             cities=cities,
             on_event=outcome.event,
             home_currency=outcome.home_currency,
+            use_agent=outcome.use_agent,
         )
         subs.append(sub)
     legs = [w.leg for w in works]
@@ -524,6 +525,7 @@ def run_leg(
     cities: OnDemandCities | None,
     on_event: Callable[[str, str], object] | None,
     home_currency: str | None,
+    use_agent: bool | None = None,
 ) -> core.TripOutcome:
     """Plan one leg through the one-city steps, on its own dates, window, budget share and
     verification round; a leg that can't be planned gets a basic itinerary for its days. Fills in
@@ -538,6 +540,7 @@ def run_leg(
         else (lambda stage, detail: on_event(stage, f"{name}: {detail}")),
     )
     sub.home_currency = home_currency
+    sub.use_agent = get_settings().planner_use_agent if use_agent is None else use_agent
     sub.constraints = work.constraints
     if work.failure is not None:
         sub.failure_reason = work.failure
@@ -689,6 +692,7 @@ def _sub_outcome(
         on_event=lambda stage, detail: trip.event(stage, f"{leg.city}: {detail}"),
     )
     sub.home_currency = trip.home_currency
+    sub.use_agent = trip.use_agent
     sub.constraints = c.for_leg(leg, start, nights, None)
     sub.prompt_versions = trip.prompt_versions
     return sub
