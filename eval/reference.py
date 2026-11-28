@@ -98,8 +98,13 @@ class DbReference:
             from backend.pipeline.matrix import OsrmUnavailable, ensure_walking_times
 
             # What couldn't be routed stays unknown, and the checker reports it as unverified.
-            with contextlib.suppress(OsrmUnavailable):
-                ensure_walking_times(self.conn, place_ids)
+            try:
+                with contextlib.suppress(OsrmUnavailable):
+                    ensure_walking_times(self.conn, place_ids)
+            finally:
+                # Committed at once: uncommitted rows stay locked, and the planner (another
+                # connection in the same run) waits on them forever when it needs the same pairs.
+                self.conn.commit()
 
     def _places(self, city: str) -> list[PlaceFacts]:
         if city not in self._city_places:
