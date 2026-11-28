@@ -189,6 +189,19 @@ def with_chosen(
     return _revalidated(c, legs=legs, open_slots=None)
 
 
+def _filled(c: TripConstraints) -> list[LegRequest]:
+    """The named cities taking the whole trip, once no city fills the open slots: the nights
+    left go to the cities that didn't say theirs, else to the last city ("3 nights in New Orleans
+    plus one more", 5 nights in all, and nothing to suggest: 5 nights in New Orleans)."""
+    legs = list(c.legs)
+    given = sum(leg.nights or 0 for leg in legs)
+    if any(leg.nights is None for leg in legs) or given >= c.nights:
+        return legs
+    last = legs[-1]
+    legs[-1] = last.model_copy(update={"nights": (last.nights or 0) + c.nights - given})
+    return legs
+
+
 def _revalidated(c: TripConstraints, **changes: Any) -> TripConstraints:
     """`c` with `changes`, checked again (legs' nights against the trip's)."""
     data = c.model_dump()
@@ -408,7 +421,7 @@ def prepare_legs(
             outcome.event("suggested", f"{len(suggestions)} cities suggested")
             return None
         outcome.event("suggested", "no cities to suggest; planning the cities named")
-        c = _revalidated(c, open_slots=None)
+        c = _revalidated(c, open_slots=None, legs=_filled(c))
         outcome.constraints = c
         if not c.multi_city:  # one named city left: the one-city path
             _plan_one_city(

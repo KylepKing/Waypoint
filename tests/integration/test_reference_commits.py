@@ -1,6 +1,6 @@
-"""The checker's database reference commits the walking times it fills in. An evaluation run holds
-two connections (the planner's and the checker's): uncommitted rows stayed locked, and the
-planner waited on them forever when a later case needed the same pairs."""
+"""The evaluation runner's checker connection writes the walking times it fills in at once. A run
+holds two connections (the planner's and the checker's): rows left uncommitted stayed locked, and
+the planner waited on them forever when a later case needed the same pairs."""
 
 from collections.abc import Iterator
 from typing import Any
@@ -9,6 +9,7 @@ import psycopg
 import pytest
 
 from eval.reference import DbReference
+from eval.run_eval import reference_connection
 from tests.integration.test_checker_db import add_city, add_place
 
 INSERT = "INSERT INTO travel_times (origin_id, dest_id, mode, seconds) VALUES (%s, %s, 'walk', 60)"
@@ -26,7 +27,7 @@ def two_places(database_url: str) -> Iterator[list[Any]]:
         db.execute("DELETE FROM cities WHERE slug = 'lockville'")
 
 
-def test_filled_walking_times_are_committed_at_once(
+def test_the_checkers_walking_times_never_hold_locks(
     database_url: str, two_places: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     a, b = two_places
@@ -38,7 +39,7 @@ def test_filled_walking_times_are_committed_at_once(
         )
 
     monkeypatch.setattr("backend.pipeline.matrix.ensure_walking_times", fill)
-    with psycopg.connect(database_url) as checker, psycopg.connect(database_url) as planner:
+    with reference_connection() as checker, psycopg.connect(database_url) as planner:
         DbReference(checker).prefetch([a, b], "walk")
         planner.execute("SET lock_timeout = '2s'")  # waits on an uncommitted row would fail here
         planner.execute(

@@ -377,6 +377,8 @@ class PipelineDeps:
     llm: Any  # backend.llm.gateway.ChatClient
     repo: Any  # backend.retrieval.repository.PlaceRepository
     ensure_travel_times: Callable[[Sequence[str]], object]
+    # Suggests cities for open slots, as the worker does (decision 13). None: no suggestions.
+    suggest: Any = None
 
 
 @dataclass
@@ -413,6 +415,8 @@ class WaypointArm:
             time_budget_seconds=self.time_budget_seconds or settings.job_timeout_seconds * 0.9,
             on_event=self.on_event,
             use_agent=self.use_agent,
+            suggest=deps.suggest,
+            locate=getattr(deps.repo, "locate", None),
         )
         elapsed = clock.monotonic() - started
 
@@ -515,7 +519,14 @@ def _real_pipeline_deps() -> PipelineDeps:
         finally:
             conn.commit()
 
-    return PipelineDeps(Gateway(), PlaceRepository(conn, local_embedder()), ensure)
+    import httpx
+
+    from backend.jobs.suggesting import suggester
+
+    llm, embedder = Gateway(), local_embedder()
+    assert embedder.encode_documents is not None
+    suggest = suggester(httpx.Client(timeout=20), embedder.embed, embedder.encode_documents)
+    return PipelineDeps(llm, PlaceRepository(conn, embedder), ensure, suggest(conn, llm))
 
 
 # --- arms that need later phases ------------------------------------------------------------------
