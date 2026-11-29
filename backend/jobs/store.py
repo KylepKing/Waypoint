@@ -54,6 +54,17 @@ def trip_inputs(
     return row[0], list(row[1] or [])
 
 
+def planning_choices(conn: psycopg.Connection[Any], trip_id: str) -> tuple[bool, list[str]]:
+    """Whether the traveler chose thorough planning (the agent loop), and the questions already
+    asked on this trip, so none is asked twice."""
+    row = conn.execute(
+        "SELECT use_agent, clarifications FROM trips WHERE id = %s", (trip_id,)
+    ).fetchone()
+    if row is None:
+        return False, []
+    return bool(row[0]), [str(c.get("question") or "") for c in row[1] or []]
+
+
 def home_currency(conn: psycopg.Connection[Any], trip_id: str) -> str | None:
     """The traveler's own currency (ISO 4217), if it was known when the trip was created."""
     row = conn.execute("SELECT home_currency FROM trips WHERE id = %s", (trip_id,)).fetchone()
@@ -106,7 +117,8 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
             " fx_rate_date = %(fx_rate_date)s, walking_times = %(walking_times)s,"
             " city_id = (SELECT id FROM cities WHERE slug = %(city)s),"
             " snapshot_date = (SELECT snapshot_date FROM cities WHERE slug = %(city)s),"
-            " question = %(question)s, explanation = %(explanation)s,"
+            " question = %(question)s, question_options = %(options)s,"
+            " explanation = %(explanation)s,"
             " binding_constraint = %(binding)s, prompt_versions = %(prompts)s, finished_at = now()"
             " WHERE id = %(trip)s AND status = 'running' RETURNING id",
             {
@@ -118,6 +130,9 @@ def save_outcome(conn: psycopg.Connection[Any], trip_id: str, outcome: TripOutco
                 "walking_times": outcome.walking_times,
                 "city": outcome.city,
                 "question": outcome.question,
+                "options": None
+                if outcome.question_options is None
+                else json.dumps(outcome.question_options),
                 "explanation": outcome.explanation,
                 "binding": None if result is None else result.binding_constraint,
                 "prompts": json.dumps(outcome.prompt_versions),
@@ -387,7 +402,7 @@ def leg_work(
             " WHERE l.trip_id = t.id AND t.id = %s AND l.sequence = %s AND t.status = 'running'"
             " AND l.status IN ('pending', 'running')"
             " RETURNING l.sequence, l.name, l.start_date, l.nights, l.budget_minor,"
-            " l.budget_currency, l.inputs, t.home_currency, t.raw_request",
+            " l.budget_currency, l.inputs, t.home_currency, t.raw_request, t.use_agent",
             (trip_id, sequence),
         ).fetchone()
     if row is None:
@@ -400,7 +415,7 @@ def leg_work(
         "budget": None if row[4] is None else (row[4], row[5]),
         "inputs": row[6] or {},
     }
-    return leg, {"home_currency": row[7], "request": row[8]}
+    return leg, {"home_currency": row[7], "request": row[8], "use_agent": bool(row[9])}
 
 
 def save_leg(

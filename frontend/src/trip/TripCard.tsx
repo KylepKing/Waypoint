@@ -4,6 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 
 import { createTrip, type TripAccepted, type TripCard as Card } from "../api";
 import { addDays, localIso, plural, shortDate } from "./format";
+import { PlanningDepth, usePlanningDepth } from "./PlanningDepth";
 import { cityNights, MAX_CITIES, WhereField, type SuggestMore, type Where } from "./WhereField";
 
 const MAX_NIGHTS = 21;
@@ -43,6 +44,7 @@ export function TripCard({ onQueued }: Props) {
   const [custom, setCustom] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   const [notes, setNotes] = useState("");
+  const [depth, setDepth] = usePlanningDepth();
 
   const ticked = where.entries.filter((e) => e.on);
   const split = cityNights(where, nights, suggestMore);
@@ -76,15 +78,16 @@ export function TripCard({ onQueued }: Props) {
     notes: notes.trim(),
   });
 
-  // One key per version of the card, so a double click doesn't queue the same trip twice.
+  // One key per version of the card and planning depth, so a double click doesn't queue the same
+  // trip twice, while switching depth then planning queues a fresh trip.
   const key = useRef({ text: "", value: crypto.randomUUID() });
   const submit = useMutation({
-    mutationFn: (c: Card) => {
-      const text = JSON.stringify(c);
+    mutationFn: ({ c, agent }: { c: Card; agent: boolean }) => {
+      const text = JSON.stringify({ c, agent });
       if (key.current.text !== text) key.current = { text, value: crypto.randomUUID() };
-      return createTrip("", key.current.value, c);
+      return createTrip("", key.current.value, c, agent);
     },
-    onSuccess: (trip, c) => onQueued(trip, c.notes),
+    onSuccess: (trip, { c }) => onQueued(trip, c.notes),
   });
   const ready = problem === null && !submit.isPending;
 
@@ -106,7 +109,7 @@ export function TripCard({ onQueued }: Props) {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (ready) submit.mutate(card());
+        if (ready) submit.mutate({ c: card(), agent: depth === "thorough" });
       }}
       className="relative mt-8 rounded-[28px] border border-line bg-card p-2 shadow-[0_20px_60px_-30px_rgba(19,33,60,.45)]"
     >
@@ -271,6 +274,8 @@ export function TripCard({ onQueued }: Props) {
             className={`${field} w-full resize-none`}
           />
         </div>
+
+        <PlanningDepth id="trip-depth" value={depth} onChange={setDepth} />
       </div>
 
       <div className="flex flex-col gap-3 px-3 pb-3 pt-3 sm:flex-row sm:items-center">

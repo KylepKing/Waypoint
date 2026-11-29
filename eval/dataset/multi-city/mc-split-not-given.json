@@ -1,0 +1,15 @@
+{
+  "id": "mc-split-not-given",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "Five nights split between New Orleans and Baton Rouge from March 3, two of us, $2,000.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 200000,
+    "start_date": "2027-03-03",
+    "nights": 5
+  },
+  "expect": "clarify",
+  "notes": "Two cities, a total, no split: the right answer asks, suggesting one (decision 10, answer 1)."
+}

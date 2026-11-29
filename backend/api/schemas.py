@@ -63,6 +63,9 @@ class TripCard(BaseModel):
 class TripCreate(BaseModel):
     request: str = Field(default="", max_length=2000, description="The trip, in plain words")
     card: TripCard | None = None  # the trip card's fields; then `request` is optional
+    # Thorough planning: an AI agent chooses the searches (costs more to run; free during the
+    # beta, part of a paid plan later). False: standard, the default.
+    agent: bool = False
     home_currency: str | None = Field(
         default=None,
         pattern="^[A-Z]{3}$",
@@ -268,4 +271,7 @@ class TripView(BaseModel):
     transfers: list[TransferView] = []
     suggestions: SuggestionsView | None = None  # for outcome "suggest"
     card: dict[str, Any] | None = None  # the trip card's fields, when it came from the card
+    agent: bool = False  # thorough planning, as the traveler chose
+    # Quick answers offered with a question about the traveler's preferences.
+    question_options: dict[str, list[str]] | None = None
     last_event_seq: int  # resume the event stream after this with Last-Event-ID

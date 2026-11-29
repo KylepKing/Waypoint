@@ -190,6 +190,10 @@ export interface TripView {
   transfers?: TripTransfer[];
   suggestions?: SuggestionsView | null;
   card?: TripCard | null; // assumed: the card the trip was made from, when it had one
+  // Thorough planning: an AI agent chose the searches. Optional for a backend from before it.
+  agent?: boolean;
+  // Set when the trip stopped ("clarify") to ask what the traveler likes: chips to pick from.
+  question_options?: { activities: string[]; food: string[] } | null;
 }
 
 export async function getTrip(tripId: string): Promise<TripView> {
@@ -207,9 +211,15 @@ export class ApiError extends Error {
   }
 }
 
-/** Queue a trip. A repeat with the same `idempotencyKey` returns the trip already queued. */
-export async function createTrip(request: string, idempotencyKey: string, card?: TripCard): Promise<TripAccepted> {
-  const body = card ? { request: request || undefined, card } : { request };
+/** Queue a trip. A repeat with the same `idempotencyKey` returns the trip already queued.
+ * `agent` picks Thorough planning (an AI agent decides the searches); Standard otherwise. */
+export async function createTrip(
+  request: string,
+  idempotencyKey: string,
+  card?: TripCard,
+  agent = false,
+): Promise<TripAccepted> {
+  const body = card ? { request: request || undefined, card, agent } : { request, agent };
   const response = await fetch("/api/trips", {
     method: "POST",
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },

@@ -1,0 +1,24 @@
+{
+  "id": "mc-easy-two-cities",
+  "difficulty": "easy",
+  "snapshot_date": "2026-10-13",
+  "request": "Two nights in New Orleans, then two nights in Baton Rouge, from Thursday December 10. Two of us, $1,500 all in.",
+  "trip": {
+    "city": "new-orleans",
+    "travelers": 2,
+    "budget_cents": 150000,
+    "start_date": "2026-12-10",
+    "nights": 4,
+    "legs": [
+      {
+        "city": "new-orleans",
+        "nights": 2
+      },
+      {
+        "city": "baton-rouge-us",
+        "nights": 2
+      }
+    ]
+  },
+  "notes": "Multi-city (decision 13): two curated cities 130 km apart, so a ground transfer."
+}

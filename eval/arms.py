@@ -3,6 +3,8 @@
     baseline       one LLM call with the request and no tools (spec arm 1)
     baseline_rag   one LLM call given retrieved places and their hours, no solver (spec arm 2)
     waypoint       the full pipeline: the harness exactly as the worker runs it (spec arm 3)
+    waypoint_noagent  the same, gathering places by deterministic retrieval instead of the agent
+                   loop (decision 13, finding 1: is the loop worth its cost?)
     replay:<dir>   plans already written to <dir>/<case id>.json, from anywhere
 
 An arm turns a case into an ArmOutput: a plan in eval/plan.py's format, or a statement that the
@@ -22,7 +24,7 @@ from pydantic import ValidationError
 from eval.dataset import EvalCase
 from eval.plan import Plan
 
-Mode = Literal["full", "degraded", "basic", "infeasible", "failed"]
+Mode = Literal["full", "degraded", "basic", "infeasible", "failed", "clarify", "suggest"]
 
 
 @dataclass(frozen=True)
@@ -105,8 +107,20 @@ def baseline_user_message(case: EvalCase) -> str:
     """The request as a person typed it, plus the facts any arm is told: the dates and city."""
     trip = case.trip
     dates = ", ".join(str(d) for d in trip.dates or [])
-    city = trip.city.replace("-", " ").title()
-    return f"{case.request}\n\nCity: {city}. Plan these dates: {dates}."
+    if trip.legs:
+        cities = ", ".join(f"{_title(leg.city)} ({leg.nights} nights)" for leg in trip.legs)
+        return f"{case.request}\n\nCities, in order: {cities}. Plan these dates: {dates}."
+    if case.expect != "plan":  # the facts would answer the question the case expects
+        return case.request
+    return f"{case.request}\n\nCity: {_title(trip.city)}. Plan these dates: {dates}."
+
+
+def _title(slug: str) -> str:
+    """A city slug as a name: "baton-rouge-us" -> "Baton Rouge"."""
+    words = slug.split("-")
+    if len(words) > 1 and len(words[-1]) == 2:
+        words = words[:-1]  # a country code suffix
+    return " ".join(words).title()
 
 
 @dataclass
@@ -363,6 +377,8 @@ class PipelineDeps:
     llm: Any  # backend.llm.gateway.ChatClient
     repo: Any  # backend.retrieval.repository.PlaceRepository
     ensure_travel_times: Callable[[Sequence[str]], object]
+    # Suggests cities for open slots, as the worker does (decision 13). None: no suggestions.
+    suggest: Any = None
 
 
 @dataclass
@@ -374,6 +390,7 @@ class WaypointArm:
 
     name: str = "waypoint"
     deps: Callable[[], PipelineDeps] | None = None  # default: the real model, database and OSRM
+    use_agent: bool | None = None  # None: the setting (planner_use_agent)
     # Each case's time budget (the runner's --case-seconds); default: the worker's, 90% of the job
     # timeout. The orchestrator skips stages it has no time left for, so a slow case stops spending.
     time_budget_seconds: float | None = None
@@ -397,6 +414,11 @@ class WaypointArm:
             max_cost_usd=settings.llm_trip_budget_usd,
             time_budget_seconds=self.time_budget_seconds or settings.job_timeout_seconds * 0.9,
             on_event=self.on_event,
+            use_agent=self.use_agent,
+            suggest=deps.suggest,
+            locate=getattr(deps.repo, "locate", None),
+            # The evaluation plans each request as written; no one is there to answer.
+            ask_preferences=False,
         )
         elapsed = clock.monotonic() - started
 
@@ -418,6 +440,8 @@ class WaypointArm:
                 "infeasible",
                 outcome.result.binding_constraint if outcome.result else "infeasible",
             )
+        if outcome.status in ("clarify", "suggest"):
+            return output(None, outcome.status, outcome.question or outcome.status)
         if outcome.status != "planned":
             why = outcome.question or (outcome.events[-1][1] if outcome.events else None)
             return output(None, "failed", f"{outcome.status}: {why}")
@@ -435,12 +459,29 @@ def outcome_plan(outcome: Any) -> Plan:
     hotel = (
         {"name": names[result.hotel_id], "place_id": result.hotel_id} if result.hotel_id else None
     )
+    multi = len(getattr(outcome, "legs", [])) > 1
+    slugs = {leg.sequence: leg.city for leg in getattr(outcome, "legs", [])}
     return Plan.model_validate(
         {
             "hotel": hotel,
+            "transfers": [
+                {
+                    "from_city": slugs.get(t.from_sequence) or t.from_name,
+                    "to_city": slugs.get(t.to_sequence) or t.to_name,
+                    "date": t.date,
+                    "arrive": t.estimate.arrive,
+                    "cost_cents": t.price.minor
+                    if t.price is not None and t.price.currency == "USD"
+                    else None,
+                }
+                for t in getattr(outcome, "transfers", [])
+            ],
             "days": [
                 {
                     "date": day.date,
+                    "hotel": {"name": names[day.hotel_id], "place_id": day.hotel_id}
+                    if multi and day.hotel_id in names
+                    else None,
                     "stops": [
                         {
                             "name": names.get(s.place_id, s.place_id),
@@ -480,7 +521,14 @@ def _real_pipeline_deps() -> PipelineDeps:
         finally:
             conn.commit()
 
-    return PipelineDeps(Gateway(), PlaceRepository(conn, local_embedder()), ensure)
+    import httpx
+
+    from backend.jobs.suggesting import suggester
+
+    llm, embedder = Gateway(), local_embedder()
+    assert embedder.encode_documents is not None
+    suggest = suggester(httpx.Client(timeout=20), embedder.embed, embedder.encode_documents)
+    return PipelineDeps(llm, PlaceRepository(conn, embedder), ensure, suggest(conn, llm))
 
 
 # --- arms that need later phases ------------------------------------------------------------------
@@ -502,7 +550,11 @@ def arm_named(spec: str) -> Arm:
         return BaselineRagArm()
     if spec == "waypoint":
         return WaypointArm()
+    if spec == "waypoint_noagent":
+        return WaypointArm(name="waypoint_noagent", use_agent=False)
     if spec.startswith("replay:"):
         directory = Path(spec.removeprefix("replay:"))
         return ReplayArm(directory, name=f"replay:{directory.name}")
-    raise ValueError(f"unknown arm {spec!r}: baseline, baseline_rag, waypoint, replay:<dir>")
+    raise ValueError(
+        f"unknown arm {spec!r}: baseline, baseline_rag, waypoint, waypoint_noagent, replay:<dir>"
+    )

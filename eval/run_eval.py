@@ -29,6 +29,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import psycopg
+
 from eval.arms import Arm, ArmOutput, NotBuilt, WaypointArm, arm_named
 from eval.checker import KINDS, Report, check
 from eval.dataset import EvalCase, load
@@ -46,9 +48,12 @@ class CaseResult:
     expect_feasible: bool
     output: ArmOutput
     report: Report | None  # None when there was no plan to check
+    expect: str = "plan"  # plan | clarify | suggest (eval/dataset.py)
 
     @property
     def passed(self) -> bool:
+        if self.expect in ("clarify", "suggest"):
+            return self.output.mode == self.expect
         if not self.expect_feasible:
             return self.output.mode == "infeasible"
         return self.report is not None and self.report.passed
@@ -172,7 +177,13 @@ def run(
                 on_spend(output.cost_usd, {"arm": arm.name, "case": case.id})
             report = check(output.plan, case.trip, reference) if output.plan else None
             result = CaseResult(
-                arm.name, case.id, case.difficulty, case.expect_feasible, output, report
+                arm.name,
+                case.id,
+                case.difficulty,
+                case.expect_feasible,
+                output,
+                report,
+                case.expect,
             )
             summary.results.append(result)
             if lines is not None:
@@ -268,6 +279,15 @@ def markdown_table(data: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def reference_connection() -> psycopg.Connection[Any]:
+    """The checker's connection: autocommit, so the walking times it fills in (and the spend it
+    records) are written at once. Held in a transaction, those rows stayed locked and the planner,
+    on its own connection, waited on them forever when a later case needed the same pairs."""
+    from backend.db.session import sync_database_url
+
+    return psycopg.connect(sync_database_url(), autocommit=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--arms", default="baseline", help="comma-separated (see eval/arms.py)")
@@ -294,13 +314,10 @@ def main(argv: list[str] | None = None) -> int:
     arms = [arm_named(a.strip()) for a in args.arms.split(",") if a.strip()]
     out = args.out or RESULTS / datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
 
-    import psycopg
-
-    from backend.db.session import sync_database_url
     from eval.reference import DbReference
 
     started = clock.monotonic()
-    with psycopg.connect(sync_database_url()) as conn:
+    with reference_connection() as conn:
         summaries = run(
             arms,
             cases,

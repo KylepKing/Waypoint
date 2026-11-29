@@ -192,3 +192,23 @@ def test_a_one_city_trip_still_has_one_leg(
     assert [(leg.sequence, leg.city, leg.nights) for leg in outcome.legs] == [(1, "lakeside", 2)]
     assert outcome.ledger.cap_usd == 1.0  # the one-city cap is untouched
     assert "explain_trip" not in outcome.prompt_versions
+
+
+def test_with_nothing_to_suggest_the_named_city_takes_the_whole_trip(
+    conn: psycopg.Connection[Any],
+    two_cities: dict[str, str],
+) -> None:
+    """ "A night in Lakeside plus one more", two nights in all, and nothing to suggest: two
+    nights in Lakeside, not a failure (the nights given didn't fill the trip)."""
+    parsed = {**PARSED, "legs": [PARSED["legs"][0]], "open_slots": {"min": 1, "max": 1}}
+    outcome = plan_request(
+        "A night in Lakeside plus one more city, two nights from June 4",
+        FakeLLM([as_json(parsed), *leg_script(), text("Two days in Lakeside.")]),
+        PlaceRepository(conn, TopicEmbedder()),
+        straight_line_times(conn),
+        today=date(2031, 6, 1),
+        max_cost_usd=1.0,
+        suggest=lambda c, ledger: [],
+    )
+    assert outcome.status == "planned", outcome.events
+    assert [(leg.city, leg.nights) for leg in outcome.legs] == [("lakeside", 2)]

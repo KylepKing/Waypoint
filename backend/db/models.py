@@ -344,6 +344,12 @@ class Trip(Base):
     # accepted ([{"geonames_id", "nights"}]), for outcome "suggest".
     open_slots: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     chosen: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    # Thorough planning (the agent loop) or standard (deterministic retrieval), as the traveler
+    # chose; standard by default (decision 13, finding 1).
+    use_agent: Mapped[bool] = mapped_column(server_default="false")
+    # Quick answers offered with the question, when the planner asks what the traveler likes
+    # ({"activities": [...], "food": [...]}).
+    question_options: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

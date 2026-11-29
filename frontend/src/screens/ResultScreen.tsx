@@ -135,7 +135,10 @@ function Header({ trip }: { trip: TripView }) {
     <article className="overflow-hidden rounded-[26px] border border-line bg-card shadow-[0_18px_50px_-30px_rgba(19,33,60,.5)]">
       <div className="relative bg-ink px-5 pb-5 pt-4 text-card">
         <div className="relative flex items-center justify-between font-mono text-[10px] uppercase tracking-[.2em] text-card/60">
-          <span>Itinerary · {trip.id.slice(0, 8)}</span>
+          <span>
+            Itinerary · {trip.id.slice(0, 8)}
+            {trip.agent && " · Thorough planning"}
+          </span>
           <span className={`rounded-full px-2 py-0.5 tracking-widest ${badge}`}>{trip.mode}</span>
         </div>
         <h2 className="relative mt-3 font-display text-[30px] font-medium leading-tight">

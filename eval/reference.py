@@ -98,6 +98,9 @@ class DbReference:
             from backend.pipeline.matrix import OsrmUnavailable, ensure_walking_times
 
             # What couldn't be routed stays unknown, and the checker reports it as unverified.
+            # The runner gives this an autocommit connection (run_eval.reference_connection):
+            # uncommitted rows would stay locked, and the planner, on another connection in the
+            # same run, would wait on them forever when it needs the same pairs.
             with contextlib.suppress(OsrmUnavailable):
                 ensure_walking_times(self.conn, place_ids)
 

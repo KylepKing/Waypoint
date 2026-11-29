@@ -153,6 +153,7 @@ def plan_once(
             except psycopg.Error:
                 logger.exception("couldn't read exchange rates; planning without them")
         card, chosen = store.trip_inputs(db, trip_id)
+        use_agent, asked = store.planning_choices(db, trip_id)
         with planner.work_connection() as work:
             repo = PlaceRepository(work, planner.embedder)
             outcome = plan_request(
@@ -179,6 +180,8 @@ def plan_once(
                 if extend is None or planner.fan_out
                 else lambda legs: extend((legs - 1) * planner.job_seconds),
                 fan_out=fan_out if planner.fan_out else None,
+                use_agent=use_agent,
+                asked=asked,
             )
         if outcome.status == "fanned_out":
             return fanned
@@ -278,6 +281,7 @@ def leg_once(trip_id: str, sequence: int, planner: Planner) -> bool | None:
                 cities=None if planner.cities is None else planner.cities(conn),
                 on_event=lambda stage, detail: store.record_event(db, trip_id, stage, detail),
                 home_currency=trip["home_currency"],
+                use_agent=trip["use_agent"],
             )
         return store.save_leg(db, trip_id, sequence, sub, leg, legs.leg_facts(sub, leg))
 

@@ -102,6 +102,41 @@ Fallback = Literal[
     "leg_basic",  # one leg of a multi-city trip couldn't be planned: a basic itinerary for it
 ]
 
+# Asked when a request says nothing about what the traveler likes (decision 13). It always starts
+# the same way, so a trip asks it once: the answer, even "surprise me", is never asked again.
+PREFERENCES_QUESTION_START = "What would you like to do"
+PREFERENCE_OPTIONS: dict[str, list[str]] = {
+    "activities": [
+        "Live music",
+        "Museums and history",
+        "Art and galleries",
+        "Food and drink",
+        "Nightlife and bars",
+        "Parks and outdoors",
+        "Architecture and neighborhoods",
+        "Shopping and markets",
+        "Family-friendly",
+    ],
+    "food": [
+        "Local specialties",
+        "Seafood",
+        "Vegetarian or vegan",
+        "Fine dining",
+        "Cheap eats",
+        "Cafés and brunch",
+        "Street food",
+    ],
+}
+
+
+def preferences_question(c: TripConstraints) -> str:
+    where = " and ".join(leg.city for leg in c.legs) if c.legs else c.city
+    return (
+        f"{PREFERENCES_QUESTION_START} in {where}? Pick a few kinds of things to do, and any food"
+        ' you love or want to avoid, or say "surprise me".'
+    )
+
+
 # The spec's wording, verbatim. Code puts it above every basic itinerary; the model never writes it.
 BASIC_NOTICE = (
     "The full planning pipeline didn't finish, so this is a basic AI-generated itinerary. Opening"
@@ -152,6 +187,9 @@ class TripOutcome:
     missing: list[str] = field(default_factory=list, repr=False)  # named places not found
     budget_left: Any = field(default=None, repr=False)  # the stages' _Budget
     hotel_id: str | None = None  # the plan's hotel
+    use_agent: bool = field(default=True, repr=False)  # settings.planner_use_agent
+    # Quick answers offered with a preferences question: {"activities": [...], "food": [...]}.
+    question_options: dict[str, list[str]] | None = None
 
     @property
     def walking_times(self) -> Literal["real", "estimated"] | None:
@@ -200,6 +238,9 @@ def plan_request(
     month_left_usd: float | None = None,
     on_legs: Callable[[int], object] | None = None,
     fan_out: Any = None,
+    use_agent: bool | None = None,
+    ask_preferences: bool = True,
+    asked: Sequence[str] = (),
 ) -> TripOutcome:
     """`verification` None leaves the layer out entirely (stops are not verified, nothing is
     degraded for it): for tests and evaluation arms. The worker always passes one.
@@ -210,6 +251,7 @@ def plan_request(
     `locate(name, country)` finds a city in the catalogue without building it."""
     budget = _Budget(None if time_budget_seconds is None else now() + time_budget_seconds, now)
     outcome = TripOutcome(request, ledger=Ledger(cap_usd=max_cost_usd), on_event=on_event)
+    outcome.use_agent = get_settings().planner_use_agent if use_agent is None else use_agent
     outcome.home_currency = home_currency
     outcome.prompt_versions = {
         n: prompts.load(n).id for n in ("parse", "agent", "explain", "basic")
@@ -222,10 +264,10 @@ def plan_request(
         constraints: TripConstraints | None = parse_request(
             request, llm, outcome.ledger, today=today, cities=repo.city_names()
         )
-    except ClarificationNeeded as asked:
+    except ClarificationNeeded as unclear:
         if card is None:
-            outcome.status, outcome.question = "clarify", asked.question
-            outcome.event("parsed", f"needs clarification: {asked.question}")
+            outcome.status, outcome.question = "clarify", unclear.question
+            outcome.event("parsed", f"needs clarification: {unclear.question}")
             return outcome
         constraints = None  # the card has the essentials; its notes just weren't clear
     except BudgetExceeded as exc:
@@ -244,6 +286,19 @@ def plan_request(
     outcome.constraints = constraints
     outcome.event("parsed", constraints.model_dump_json())
     outcome.legs = [multi.LegOutcome.waiting(1, constraints)]
+    # Nothing said about what they like: ask once, with quick answers, rather than guess. Standard
+    # planning searches by interest, so without any it would only find "top sights".
+    if (
+        ask_preferences
+        and not constraints.interests
+        and not any(leg.must_include for leg in constraints.legs)
+        and not any(q.startswith(PREFERENCES_QUESTION_START) for q in asked)
+    ):
+        outcome.status = "clarify"
+        outcome.question = preferences_question(constraints)
+        outcome.question_options = dict(PREFERENCE_OPTIONS)
+        outcome.event("parsed", f"needs clarification: {outcome.question}")
+        return outcome
     if constraints.multi_city:
         return multi.plan_legs(
             outcome,
@@ -482,7 +537,13 @@ def _retrieve_and_solve(
     llm: ChatClient, outcome: TripOutcome, state: TripState, request: str, budget: _Budget
 ) -> None:
     """The agent loop, else a deterministic retrieval solved directly. Leaves state.result set
-    unless there was nothing to solve with."""
+    unless there was nothing to solve with. With use_agent off, the deterministic retrieval is the
+    plan, not a fallback (decision 13, finding 1)."""
+    if not outcome.use_agent:
+        outcome.event("retrieved", "one search per interest, plus food and lodging")
+        _fallback_retrieval(state, state.constraints)
+        solve_itinerary(state, {})
+        return
     agent_seconds = budget.agent_seconds()
     if agent_seconds <= 0:
         outcome.degrade("no time left for the agent loop", "agent")

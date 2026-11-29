@@ -2,6 +2,7 @@
 progress events, recorded spend, and every way it can end. Real database; no real model calls."""
 
 import asyncio
+import json
 import time
 import uuid
 from contextlib import nullcontext
@@ -31,9 +32,12 @@ PLANNED = [
 ]
 
 
-def queue(conn: psycopg.Connection[Any], request: str = REQUEST) -> str:
+def queue(conn: psycopg.Connection[Any], request: str = REQUEST, agent: bool = True) -> str:
+    """A queued trip. Thorough planning (the agent loop) by default here, as these tests script the
+    agent's replies; a trip saved without a choice plans standard (decision 13)."""
     row = conn.execute(
-        "INSERT INTO trips (raw_request) VALUES (%s) RETURNING id::text", (request,)
+        "INSERT INTO trips (raw_request, use_agent) VALUES (%s, %s) RETURNING id::text",
+        (request, agent),
     ).fetchone()
     assert row is not None
     return str(row[0])
@@ -302,3 +306,43 @@ async def test_saved_stops_carry_what_verification_found(
         ["https://forum.example/Blue Note Cellar"],
     )
     assert by_name and all(v == (True, None, []) for v in by_name.values())
+
+
+async def test_a_trip_saved_without_a_choice_plans_standard(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    """Standard planning by default (decision 13): no agent calls, only parse and explain."""
+    row = conn.execute(
+        "INSERT INTO trips (raw_request) VALUES (%s) RETURNING id::text", (REQUEST,)
+    ).fetchone()
+    assert row is not None
+    llm = FakeLLM([as_json(PARSED), text("Two days of jazz and history.")])
+    await run_trip(row[0], planner(conn, llm))
+    assert trip(conn, row[0])["status"] == "done"
+    assert [s["purpose"] for s in llm.sent] == ["parse", "explain"]
+
+
+async def test_a_request_saying_nothing_it_likes_gets_asked_once(
+    conn: psycopg.Connection[Any], city: dict[str, str]
+) -> None:
+    """No interests: the planner asks what the traveler likes, with quick answers, first."""
+    plain = {**PARSED, "interests": [], "must_include": []}
+    trip_id = queue(conn, "Two days in Lakeside from June 4", agent=False)
+    await run_trip(trip_id, planner(conn, FakeLLM([as_json(plain)])))
+    asked = trip(conn, trip_id)
+    assert (asked["status"], asked["outcome"]) == ("done", "clarify")
+    assert asked["question"].startswith("What would you like to do in Lakeside?")
+    options = conn.execute(
+        "SELECT question_options FROM trips WHERE id = %s", (trip_id,)
+    ).fetchone()
+    assert options is not None and "Live music" in options[0]["activities"]
+    # Answered (even "surprise me"), it is never asked again: the trip plans.
+    conn.execute(
+        "UPDATE trips SET status = 'queued', outcome = NULL, clarifications = %s WHERE id = %s",
+        (
+            json.dumps([{"question": asked["question"], "answer": "surprise me", "at": "x"}]),
+            trip_id,
+        ),
+    )
+    await run_trip(trip_id, planner(conn, FakeLLM([as_json(plain), text("Two days in Lakeside.")])))
+    assert trip(conn, trip_id)["outcome"] == "planned"

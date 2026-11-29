@@ -189,6 +189,19 @@ def with_chosen(
     return _revalidated(c, legs=legs, open_slots=None)
 
 
+def _filled(c: TripConstraints) -> list[LegRequest]:
+    """The named cities taking the whole trip, once no city fills the open slots: the nights
+    left go to the cities that didn't say theirs, else to the last city ("3 nights in New Orleans
+    plus one more", 5 nights in all, and nothing to suggest: 5 nights in New Orleans)."""
+    legs = list(c.legs)
+    given = sum(leg.nights or 0 for leg in legs)
+    if any(leg.nights is None for leg in legs) or given >= c.nights:
+        return legs
+    last = legs[-1]
+    legs[-1] = last.model_copy(update={"nights": (last.nights or 0) + c.nights - given})
+    return legs
+
+
 def _revalidated(c: TripConstraints, **changes: Any) -> TripConstraints:
     """`c` with `changes`, checked again (legs' nights against the trip's)."""
     data = c.model_dump()
@@ -340,6 +353,7 @@ def plan_legs(
             cities=cities,
             on_event=outcome.event,
             home_currency=outcome.home_currency,
+            use_agent=outcome.use_agent,
         )
         subs.append(sub)
     legs = [w.leg for w in works]
@@ -407,7 +421,7 @@ def prepare_legs(
             outcome.event("suggested", f"{len(suggestions)} cities suggested")
             return None
         outcome.event("suggested", "no cities to suggest; planning the cities named")
-        c = _revalidated(c, open_slots=None)
+        c = _revalidated(c, open_slots=None, legs=_filled(c))
         outcome.constraints = c
         if not c.multi_city:  # one named city left: the one-city path
             _plan_one_city(
@@ -524,6 +538,7 @@ def run_leg(
     cities: OnDemandCities | None,
     on_event: Callable[[str, str], object] | None,
     home_currency: str | None,
+    use_agent: bool | None = None,
 ) -> core.TripOutcome:
     """Plan one leg through the one-city steps, on its own dates, window, budget share and
     verification round; a leg that can't be planned gets a basic itinerary for its days. Fills in
@@ -538,6 +553,7 @@ def run_leg(
         else (lambda stage, detail: on_event(stage, f"{name}: {detail}")),
     )
     sub.home_currency = home_currency
+    sub.use_agent = get_settings().planner_use_agent if use_agent is None else use_agent
     sub.constraints = work.constraints
     if work.failure is not None:
         sub.failure_reason = work.failure
@@ -689,6 +705,7 @@ def _sub_outcome(
         on_event=lambda stage, detail: trip.event(stage, f"{leg.city}: {detail}"),
     )
     sub.home_currency = trip.home_currency
+    sub.use_agent = trip.use_agent
     sub.constraints = c.for_leg(leg, start, nights, None)
     sub.prompt_versions = trip.prompt_versions
     return sub
