@@ -104,13 +104,15 @@ async def create_trip(
     key = (
         f"client:{idempotency_key}"
         if idempotency_key
-        else request_key(words, datetime.now(UTC).date().isoformat())
+        else request_key(
+            words + (" [thorough]" if body.agent else ""), datetime.now(UTC).date().isoformat()
+        )
     )
     created = (
         await session.execute(
             text(
-                "INSERT INTO trips (raw_request, idempotency_key, home_currency, card)"
-                " VALUES (:request, :key, :home, CAST(:card AS jsonb))"
+                "INSERT INTO trips (raw_request, idempotency_key, home_currency, card, use_agent)"
+                " VALUES (:request, :key, :home, CAST(:card AS jsonb), :agent)"
                 " ON CONFLICT (idempotency_key) DO NOTHING RETURNING id, status"
             ),
             {
@@ -118,6 +120,7 @@ async def create_trip(
                 "key": key,
                 "home": home,
                 "card": None if card is None else json.dumps(card, default=str),
+                "agent": body.agent,
             },
         )
     ).first()
@@ -171,7 +174,7 @@ async def answer_trip(trip_id: uuid.UUID, body: TripAnswer, session: Session) ->
         await session.execute(
             text(
                 "UPDATE trips t SET status = 'queued', outcome = NULL, question = NULL,"
-                " started_at = NULL, finished_at = NULL,"
+                " question_options = NULL, started_at = NULL, finished_at = NULL,"
                 " chosen = t.chosen || CAST(:chosen AS jsonb),"
                 " clarifications = t.clarifications || jsonb_build_array(jsonb_build_object("
                 "  'question', coalesce(old.question, CAST(:suggested AS text)),"
@@ -299,6 +302,8 @@ async def get_trip(
         transfers=await _transfers(session, trip_id, shown),
         suggestions=await _suggestions(session, trip, shown) if trip.outcome == "suggest" else None,
         card=trip.card,
+        agent=trip.use_agent,
+        question_options=trip.question_options,
         rates=None
         if rates is None or not shown.converted
         else RatesNote(

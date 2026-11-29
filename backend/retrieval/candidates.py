@@ -218,14 +218,18 @@ def _metres(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 def _values(hits: Sequence[PlaceHit]) -> dict[str, int]:
-    scored = [h.similarity for h in hits if h.similarity is not None]
-    lo, hi = (min(scored), max(scored)) if scored else (0.0, 0.0)
+    """A similarity that isn't a number (a query with no meaning to embed) counts as none."""
+    known = {
+        h.id: h.similarity for h in hits if h.similarity is not None and math.isfinite(h.similarity)
+    }
+    lo, hi = (min(known.values()), max(known.values())) if known else (0.0, 0.0)
     values = {}
     for h in hits:
-        if h.similarity is None:
+        similarity = known.get(h.id)
+        if similarity is None:
             values[h.id] = NEUTRAL_VALUE
         elif hi - lo < 1e-9:
             values[h.id] = 100
         else:
-            values[h.id] = round(100 * (h.similarity - lo) / (hi - lo))
+            values[h.id] = round(100 * (similarity - lo) / (hi - lo))
     return values

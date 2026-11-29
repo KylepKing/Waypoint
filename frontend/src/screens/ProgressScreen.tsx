@@ -78,6 +78,7 @@ export function ProgressScreen({ tripId, onOpen, onEdit }: Props) {
           <div>
             <p className="font-mono text-[11px] uppercase tracking-widest text-muted">
               Trip <span className="text-ink">{tripId.slice(0, 8)}</span>
+              {trip.data?.agent && <span className="text-sea"> · Thorough planning</span>}
             </p>
             <h2 className="mt-1 font-display text-4xl font-medium tracking-tight sm:text-5xl">
               {end?.outcome === "clarify" ? (
@@ -200,6 +201,7 @@ function Finished({
       <Question
         tripId={trip?.id}
         question={loading ? null : (trip?.question ?? null)}
+        options={loading ? null : (trip?.question_options ?? null)}
         onAnswered={onAnswered}
         onEdit={onEdit}
       />
@@ -247,6 +249,159 @@ function Finished({
 
 /** The planner's question, answered right here: the same trip carries on with the answer. */
 function Question({
+  tripId,
+  question,
+  options,
+  onAnswered,
+  onEdit,
+}: {
+  tripId: string | undefined;
+  question: string | null;
+  options: QuestionOptions | null;
+  onAnswered: () => void;
+  onEdit: () => void;
+}) {
+  if (options) {
+    return <Preferences tripId={tripId} question={question} options={options} onAnswered={onAnswered} onEdit={onEdit} />;
+  }
+  return <FreeAnswer tripId={tripId} question={question} onAnswered={onAnswered} onEdit={onEdit} />;
+}
+
+type QuestionOptions = NonNullable<Awaited<ReturnType<typeof getTrip>>["question_options"]>;
+
+const SURPRISE = "No particular preferences, surprise me.";
+
+/** The question about what the traveler likes: chips for activities and food, plus words. The
+ * answer goes back as one line of text, e.g. "Activities: live music. Food: seafood. No spicy food." */
+function Preferences({
+  tripId,
+  question,
+  options,
+  onAnswered,
+  onEdit,
+}: {
+  tripId: string | undefined;
+  question: string | null;
+  options: QuestionOptions;
+  onAnswered: () => void;
+  onEdit: () => void;
+}) {
+  const [activities, setActivities] = useState<string[]>([]);
+  const [food, setFood] = useState<string[]>([]);
+  const [extra, setExtra] = useState("");
+  const send = useMutation({
+    mutationFn: (answer: string) => answerTrip(tripId ?? "", answer),
+    onSuccess: onAnswered,
+  });
+  const compose = () => {
+    const parts: string[] = [];
+    if (activities.length) parts.push(`Activities: ${activities.join(", ")}.`);
+    if (food.length) parts.push(`Food: ${food.join(", ")}.`);
+    const words = extra.trim();
+    if (words) parts.push(/[.!?]$/.test(words) ? words : `${words}.`);
+    return parts.join(" ");
+  };
+  const canSend = tripId !== undefined && !send.isPending;
+  const ready = canSend && (activities.length > 0 || food.length > 0 || extra.trim() !== "");
+  return (
+    <form
+      className="rounded-[22px] border border-sun bg-sun-soft p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready) send.mutate(compose());
+      }}
+    >
+      <p className="flex items-start gap-2 text-sm font-medium text-ink">
+        <MessageCircleQuestion className="mt-0.5 h-4 w-4 shrink-0 text-[#8a5a12]" aria-hidden="true" />
+        {question ?? "…"}
+      </p>
+      <ChipGroup id="answer-activities" label="Activities" options={options.activities} picked={activities} setPicked={setActivities} />
+      <ChipGroup id="answer-food" label="Food" options={options.food} picked={food} setPicked={setFood} />
+      <label htmlFor="trip-answer" className="mt-3 block font-mono text-[10px] uppercase tracking-[.12em] text-muted">
+        Anything else?
+      </label>
+      <input
+        id="trip-answer"
+        value={extra}
+        maxLength={1000}
+        onChange={(e) => setExtra(e.target.value)}
+        placeholder="e.g. 'no seafood', 'wheelchair friendly'"
+        className="mt-1 w-full rounded-full border border-line bg-card px-4 py-2 text-sm focus:border-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-sea"
+      />
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          type="submit"
+          disabled={!ready}
+          className="rounded-full bg-ink px-4 py-2 text-sm font-medium text-card hover:bg-ink-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-sea focus-visible:ring-offset-2 disabled:opacity-40"
+        >
+          {send.isPending ? "Sending…" : "Send answer"}
+        </button>
+        <button
+          type="button"
+          disabled={!canSend}
+          onClick={() => send.mutate(SURPRISE)}
+          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-4 py-2 text-sm text-ink-2 hover:border-ink-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-sea focus-visible:ring-offset-2 disabled:opacity-40"
+        >
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          Surprise me
+        </button>
+      </div>
+      {send.isError && (
+        <p role="alert" className="mt-2 text-sm text-coral">
+          {send.error.message}
+        </p>
+      )}
+      <button type="button" onClick={onEdit} className="mt-2 text-xs text-muted underline hover:text-ink">
+        Rewrite the whole request instead
+      </button>
+    </form>
+  );
+}
+
+function ChipGroup({
+  id,
+  label,
+  options,
+  picked,
+  setPicked,
+}: {
+  id: string;
+  label: string;
+  options: string[];
+  picked: string[];
+  setPicked: (f: (all: string[]) => string[]) => void;
+}) {
+  if (options.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <span id={id} className="font-mono text-[10px] uppercase tracking-[.12em] text-muted">
+        {label}
+      </span>
+      <div role="group" aria-labelledby={id} className="mt-1 flex flex-wrap gap-1.5">
+        {options.map((name) => {
+          const on = picked.includes(name);
+          return (
+            <button
+              key={name}
+              type="button"
+              aria-pressed={on}
+              onClick={() => setPicked((all) => (all.includes(name) ? all.filter((x) => x !== name) : [...all, name]))}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12.5px] focus:outline-none focus-visible:ring-2 focus-visible:ring-sea focus-visible:ring-offset-2 ${
+                on ? "border-ink bg-ink text-card" : "border-line bg-card text-ink-2 hover:border-ink-2"
+              }`}
+            >
+              {on && <Check className="h-3 w-3" aria-hidden="true" />}
+              {name}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** A question answered in words. */
+function FreeAnswer({
   tripId,
   question,
   onAnswered,

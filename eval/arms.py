@@ -417,6 +417,8 @@ class WaypointArm:
             use_agent=self.use_agent,
             suggest=deps.suggest,
             locate=getattr(deps.repo, "locate", None),
+            # The evaluation plans each request as written; no one is there to answer.
+            ask_preferences=False,
         )
         elapsed = clock.monotonic() - started
 

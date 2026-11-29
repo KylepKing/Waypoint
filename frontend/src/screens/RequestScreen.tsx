@@ -15,6 +15,7 @@ import {
 import { useRef, useState } from "react";
 
 import { createTrip, type TripAccepted } from "../api";
+import { PlanningDepth, usePlanningDepth } from "../trip/PlanningDepth";
 import { TripCard } from "../trip/TripCard";
 
 const MAX_CHARS = 600;
@@ -76,14 +77,17 @@ export function RequestScreen({ initial, onQueued }: Props) {
   // The trip card is the way in; the free-text box stays one tap away (and opens by itself when
   // coming back to edit a trip that was written in words).
   const [words, setWords] = useState(initial.trim() !== "");
-  // One key per version of the text, so a double click doesn't queue the same trip twice.
+  const [depth, setDepth] = usePlanningDepth();
+  // One key per version of the text and planning depth, so a double click doesn't queue the same
+  // trip twice, while switching depth then planning queues a fresh trip.
   const key = useRef({ text: "", value: crypto.randomUUID() });
   const submit = useMutation({
-    mutationFn: (text: string) => {
-      if (key.current.text !== text) key.current = { text, value: crypto.randomUUID() };
-      return createTrip(text, key.current.value);
+    mutationFn: ({ text, agent }: { text: string; agent: boolean }) => {
+      const version = JSON.stringify({ text, agent });
+      if (key.current.text !== version) key.current = { text: version, value: crypto.randomUUID() };
+      return createTrip(text, key.current.value, undefined, agent);
     },
-    onSuccess: (trip, text) => onQueued(trip, text),
+    onSuccess: (trip, { text }) => onQueued(trip, text),
   });
   const ready = request.trim().length >= MIN_CHARS && !submit.isPending;
 
@@ -123,7 +127,7 @@ export function RequestScreen({ initial, onQueued }: Props) {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (ready) submit.mutate(request.trim());
+              if (ready) submit.mutate({ text: request.trim(), agent: depth === "thorough" });
             }}
             className="relative mt-8 rounded-[28px] border border-line bg-card p-2 shadow-[0_20px_60px_-30px_rgba(19,33,60,.45)]"
           >
@@ -158,6 +162,9 @@ export function RequestScreen({ initial, onQueued }: Props) {
                     {label}
                   </button>
                 ))}
+              </div>
+              <div className="mt-4 border-t border-dashed border-line pt-3">
+                <PlanningDepth id="req-depth" value={depth} onChange={setDepth} />
               </div>
             </div>
 

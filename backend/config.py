@@ -137,8 +137,9 @@ class Settings(BaseSettings):
     agent_max_iterations: int = Field(default=12, gt=0)
     # Gather places with the agent loop (the primary model choosing searches), or with the
     # deterministic retrieval, one search per interest plus food and lodging (decision 13,
-    # finding 1: the loop is the largest cost and mostly follows that recipe). On until an
-    # evaluation shows the deterministic retrieval plans as well.
+    # finding 1: the loop is the largest cost and mostly follows that recipe). Travelers choose
+    # per trip (trips.use_agent, standard by default); this is only for callers that don't say:
+    # the command line, tests, and the evaluation's "waypoint" arm.
     planner_use_agent: bool = True
     agent_wall_clock_seconds: float = Field(default=90, gt=0)
 
