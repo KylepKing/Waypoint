@@ -10,6 +10,8 @@ understanding, not legal advice; each source's own terms are linked and are what
 |---|---|---|---|
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors | Places, opening hours, streets and footways, the walking graph | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/) | Credit "© OpenStreetMap contributors" wherever the data is shown: the request screen's footer, the itinerary's credits, the map's attribution control. A public database derived from it would have to be shared under the ODbL too. |
 | [Geofabrik](https://download.geofabrik.de/) extracts | Curated cities' OSM downloads (`data/raw/`) | OSM data, ODbL | As OpenStreetMap. |
+| Transit agencies' GTFS timetables | Public transport routes (`docker/transit`) | Each feed's own licence, recorded with the city's network (`data/transit/<city>/`) | Credit the publishers: the itinerary shows "Timetables: …" under every transit suggestion. Each licence must be checked for commercial use before launch [VERIFY]. |
+| [Mobility Database](https://mobilitydatabase.org/) catalogue | Finding which GTFS feeds cover a city (`feeds_v2.csv`) | MobilityData's terms [VERIFY] | Downloaded at most daily. |
 | [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API) public servers | On-demand city builds | Shared, free; usage policy | One query at a time, retries spaced out (`backend/pipeline/on_demand.py`). |
 | [Nominatim](https://operations.osmfoundation.org/policies/nominatim/) | Finding the city a request names | OSMF usage policy | At most one request a second, an identifying User-Agent (`API_CONTACT` adds a contact), results cached (the city is saved). |
 | [Wikivoyage](https://en.wikivoyage.org/) | Place descriptions | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) | Credit and link the page with the text: every Wikivoyage description keeps its page URL (`places.description_source_url`) and the itinerary shows "Wikivoyage (CC BY-SA)" linked beside it. Adapted text is shared under the same licence. |
@@ -32,6 +34,7 @@ understanding, not legal advice; each source's own terms are linked and are what
 | Component | Licence |
 |---|---|
 | [OSRM](https://github.com/Project-OSRM/osrm-backend) (walking routes) | BSD-2-Clause |
+| [MOTIS](https://github.com/motis-project/motis) (public transport routes, self-hosted) | MIT |
 | [OR-Tools](https://github.com/google/or-tools) (solvers) | Apache-2.0 |
 | [BAAI bge-base-en-v1.5](https://huggingface.co/BAAI/bge-base-en-v1.5) (search embeddings, run locally) | MIT |
 | [PostgreSQL](https://www.postgresql.org/about/licence/), [PostGIS](https://postgis.net/) (GPL-2.0, used as a separate server), [pgvector](https://github.com/pgvector/pgvector) | PostgreSQL / GPL-2.0 / PostgreSQL |

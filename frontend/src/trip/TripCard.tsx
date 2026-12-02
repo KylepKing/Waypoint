@@ -10,6 +10,12 @@ import { cityNights, MAX_CITIES, WhereField, type SuggestMore, type Where } from
 const MAX_NIGHTS = 21;
 const MAX_TRAVELERS = 20;
 const MAX_NOTES = 1000;
+type Pace = "relaxed" | "balanced" | "packed";
+const PACES: { value: Pace; label: string; stops: number }[] = [
+  { value: "relaxed", label: "Relaxed", stops: 5 },
+  { value: "balanced", label: "Balanced", stops: 8 },
+  { value: "packed", label: "Packed", stops: 11 },
+];
 const PRESET_INTERESTS = [
   "Food",
   "Museums",
@@ -44,6 +50,8 @@ export function TripCard({ onQueued }: Props) {
   const [custom, setCustom] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   const [notes, setNotes] = useState("");
+  const [pace, setPace] = useState<Pace | null>(null); // null: read from the notes
+  const [rides, setRides] = useState(false);
   const [depth, setDepth] = usePlanningDepth();
 
   const ticked = where.entries.filter((e) => e.on);
@@ -76,6 +84,8 @@ export function TripCard({ onQueued }: Props) {
     budget_per: per,
     interests: interests.map((i) => i.toLowerCase()),
     notes: notes.trim(),
+    pace,
+    rides,
   });
 
   // One key per version of the card and planning depth, so a double click doesn't queue the same
@@ -217,7 +227,7 @@ export function TripCard({ onQueued }: Props) {
           </p>
         </Row>
 
-        <Row label="Into" labelId="trip-into-label" last>
+        <Row label="Into" labelId="trip-into-label">
           <div role="group" aria-labelledby="trip-into-label" className="flex flex-wrap items-center gap-1.5">
             {[...PRESET_INTERESTS, ...custom].map((name) => {
               const on = interests.includes(name);
@@ -255,6 +265,52 @@ export function TripCard({ onQueued }: Props) {
               className="w-28 rounded-full border border-dashed border-line bg-transparent px-2.5 py-1 text-[12.5px] placeholder:text-muted focus:outline-none focus-visible:border-sea focus-visible:ring-2 focus-visible:ring-sea-soft"
             />
           </div>
+        </Row>
+
+        <Row label="Pace" labelId="trip-pace-label">
+          <div role="group" aria-labelledby="trip-pace-label" className="flex flex-wrap items-center gap-1.5">
+            {PACES.map((p) => {
+              const on = pace === p.value;
+              return (
+                <button
+                  key={p.value}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => setPace(on ? null : p.value)}
+                  className={`rounded-full border px-2.5 py-1 text-[12.5px] focus:outline-none focus-visible:ring-2 focus-visible:ring-sea focus-visible:ring-offset-2 ${
+                    on ? "border-ink bg-ink text-card" : "border-line bg-card text-ink-2 hover:border-ink-2"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-1.5 text-[12.5px] text-muted">
+            {pace
+              ? `Up to ${PACES.find((p) => p.value === pace)?.stops} stops a day, meals included.`
+              : "Not picked: read from your notes, else up to 8 stops a day."}
+          </p>
+        </Row>
+
+        <Row label="Getting around" labelId="trip-rides-label" last>
+          <label className="flex items-start gap-2 pt-1.5 text-[13px] text-ink-2">
+            <input
+              type="checkbox"
+              aria-labelledby="trip-rides-label"
+              checked={rides}
+              onChange={(e) => setRides(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-[var(--color-ink)]"
+            />
+            <span>
+              Happy to pay for taxis, rideshares or public transport
+              <span className="block text-[12.5px] text-muted">
+                {rides
+                  ? "Walks over 15 minutes become a bus, train or ride, and the fares come out of the budget."
+                  : "Off: you walk, and walks over 15 minutes show public transport and taxi options."}
+              </span>
+            </span>
+          </label>
         </Row>
 
         <div>

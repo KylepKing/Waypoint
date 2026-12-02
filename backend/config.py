@@ -124,6 +124,9 @@ class Settings(BaseSettings):
     # The router service (docker/router): builds and serves a graph for every region. Compose sets
     # it; unset, only the routers above are used.
     router_service_url: str | None = None
+    # The transit service (docker/transit): MOTIS over each city's open timetables, for public
+    # transport on long walks. Compose sets it; unset, long walks offer only a taxi.
+    transit_service_url: str | None = None
     osrm_profile: Literal["foot", "bicycle", "car"] = "foot"
     osrm_max_table_size: int = Field(default=1000, gt=0)
     # Per request. A slower answer counts as a failure for the breaker; the plan then uses

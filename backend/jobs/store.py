@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 from backend.harness.orchestrator import TripOutcome
 from backend.jobs.app import EVENTS_CHANNEL
 from backend.llm.gateway import CallRecord
+from backend.money import Money
 from backend.solvers.models import clock
 
 
@@ -191,10 +192,17 @@ def _insert_days(
         assert day_row is not None
         for sequence, stop in enumerate(day.stops, start=1):
             check = outcome.checks.get(stop.place_id)
+            long = outcome.long_legs.get((day.date, stop.place_id))
+            ride = None if long is None else long.ride
+            bus = None if long is None else long.transit
             conn.execute(
                 "INSERT INTO trip_stops (day_id, place_id, sequence, arrival, departure,"
-                " travel_minutes_from_previous, meal, verified, flag, flag_sources, reasons)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                " travel_minutes_from_previous, meal, verified, flag, flag_sources, reasons,"
+                " travel_mode, ride_minutes, ride_price_usd_minor, transit_minutes,"
+                " transit_leave_at, transit_summary, transit_fare_minor, transit_fare_currency,"
+                " transit_source)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+                " %s, %s)",
                 (
                     day_row[0],
                     stop.place_id,
@@ -207,6 +215,17 @@ def _insert_days(
                     None if check is None else check.flag,
                     json.dumps([] if check is None or check.flag is None else check.sources),
                     json.dumps(list(outcome.reasons.get(stop.place_id, ()))),
+                    "walk" if long is None else long.mode,
+                    None if ride is None else ride.minutes,
+                    None if ride is None else int(ride.price_usd * 100),
+                    None if bus is None else bus.minutes,
+                    None if bus is None else bus.leave_at.time(),
+                    None if bus is None else bus.summary,
+                    None
+                    if bus is None or bus.fare is None
+                    else fare_minor(bus.fare, bus.fare_currency),
+                    None if bus is None else bus.fare_currency,
+                    None if bus is None else bus.source,
                 ),
             )
 
@@ -576,3 +595,11 @@ def finish_fan_out(
             return False
         _notify(conn, trip_id)
     return True
+
+
+def fare_minor(amount: Any, currency: str | None) -> int | None:
+    """A transit fare in its currency's minor units; None if the currency isn't a real one."""
+    try:
+        return Money.of(amount, str(currency)).minor
+    except ValueError:
+        return None

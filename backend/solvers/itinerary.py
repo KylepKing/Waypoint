@@ -133,6 +133,21 @@ def solve(
         )
         routing.AddDimension(callback, 0, 1, True, f"meal:{slot.name}")
 
+    # Pace: at most max_stops visits a day, meals included.
+    if trip.max_stops is not None:
+        ones = [0] + [1] * len(nodes)
+        each = routing.RegisterUnaryTransitCallback(lambda i: ones[manager.IndexToNode(i)])
+        routing.AddDimensionWithVehicleCapacity(
+            each, 0, [trip.max_stops] * len(trip.dates), True, "stops"
+        )
+    # Nightlife: at most bars_on(day) bars a night.
+    is_bar = [0] + [1 if candidates[n.candidate].bar else 0 for n in nodes]
+    if any(is_bar):
+        bars = routing.RegisterUnaryTransitCallback(lambda i: is_bar[manager.IndexToNode(i)])
+        routing.AddDimensionWithVehicleCapacity(
+            bars, 0, [trip.bars_on(day) for day in trip.dates], True, "bars"
+        )
+
     params = pywrapcp.DefaultRoutingSearchParameters()
     params.first_solution_strategy = (
         routing_enums_pb2.FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION

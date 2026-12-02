@@ -72,6 +72,10 @@ def _best_insertion(
 ) -> tuple[PlannedDay, list[Candidate], list[MealSlot | None]] | None:
     """The cheapest valid place in the day for `candidate`, in walking minutes, or None."""
     best: tuple[PlannedDay, list[Candidate], list[MealSlot | None]] | None = None
+    if trip.max_stops is not None and len(stops) >= trip.max_stops:
+        return None  # the day is as full as the traveler's pace allows
+    if candidate.bar and sum(s.bar for s in stops) >= trip.bars_on(day):
+        return None
     for slot in slots_for(candidate, trip):
         if slot is not None and slot in slots:
             continue

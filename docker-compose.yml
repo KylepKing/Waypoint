@@ -11,6 +11,7 @@ x-app: &app
   env_file: .env
   environment:
     ROUTER_SERVICE_URL: http://router:8080
+    TRANSIT_SERVICE_URL: http://transit:8080
 
 services:
   db:
@@ -81,6 +82,7 @@ services:
     environment:
       PLANNER_WARM_START: "true"
       ROUTER_SERVICE_URL: http://router:8080
+      TRANSIT_SERVICE_URL: http://transit:8080
     volumes:
       - ./data:/app/data:ro
       - hf-cache:/home/waypoint/.cache/huggingface  # embedding model weights, downloaded once
@@ -104,6 +106,7 @@ services:
     env_file: .env
     environment:
       ROUTER_SERVICE_URL: http://router:8080
+      TRANSIT_SERVICE_URL: http://transit:8080
     volumes:
       - ./data:/app/data
       - hf-cache:/home/waypoint/.cache/huggingface
@@ -128,6 +131,25 @@ services:
       - "127.0.0.1:5001:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/graphs || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Public transport routes (decision 13): MOTIS over each city's open GTFS timetables, gathered
+  # from the Mobility Database when a trip first plans there (docker/transit/server.py). A first,
+  # single-machine version: see docs/decisions/transit.md for the move to stronger infrastructure.
+  transit:
+    build:
+      context: .
+      dockerfile: docker/transit/Dockerfile
+    image: waypoint-transit
+    restart: unless-stopped
+    volumes:
+      - ./data/transit:/data/transit
+    ports:
+      - "127.0.0.1:5002:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/networks || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10

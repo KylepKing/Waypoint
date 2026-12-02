@@ -745,6 +745,27 @@ and multi-city evaluation cases: see the plan's "Not built yet"). The full plan 
 - **Order:** the cost quick wins first, since every saving is multiplied by the number of legs, then
   multi-city in ten short PRs, then plan quality.
 
+### Pace, nights out and getting around (owner, 2026-12-02; PR #73)
+
+- At most breakfast, lunch and dinner a day. Bars only from 17:30 and only on nights out, which
+  the planner asks about (how many, until when) when nightlife is an interest. A pace (relaxed 5
+  stops a day, balanced 8, packed 11) read from the card or the description, and times kept free.
+- **Rides:** a walk over 15 minutes gets a taxi estimate, and becomes a ride, with its fare held
+  back from the budget, when the traveler is willing to pay.
+- **Public transport, first version.** Transitous (the public MOTIS instance) was considered and
+  rejected: its usage policy forbids commercial use and expects open-source code and light traffic.
+  Instead Waypoint runs MOTIS itself (`docker/transit`): when a trip first plans in a city, the
+  service picks that city's open GTFS feeds from the Mobility Database catalogue, imports them, and
+  serves routes. One MOTIS process per city, no street map (walks to and from stops are estimated
+  from distance), feeds refreshed weekly when asked for. Cities without open feeds keep the taxi
+  estimate.
+- **To revisit before launch (stronger infrastructure):** one MOTIS instance over whole regions
+  with OpenStreetMap street routing (real walking legs, better stop choice), scheduled feed
+  refreshes instead of on-request ones, GTFS-realtime delays, feeds that need API keys, fares from
+  GTFS Fares v2 instead of one typical fare per boarding, and capacity planning (memory per region,
+  more than one machine). Each feed's licence is recorded with the network and must be checked
+  for commercial use and attribution before launch [VERIFY].
+
 ---
 
 ## Consolidated deltas to the spec

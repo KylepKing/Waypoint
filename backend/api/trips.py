@@ -33,10 +33,12 @@ from backend.api.schemas import (
     MoneyView,
     PlaceRef,
     RatesNote,
+    RideView,
     SuggestionsView,
     SuggestionTravel,
     SuggestionView,
     TransferView,
+    TransitView,
     TripAccepted,
     TripAnswer,
     TripCard,
@@ -393,6 +395,9 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID, shown: _Shown) -> lis
                 " ST_Y(h.location::geometry) AS h_lat, ST_X(h.location::geometry) AS h_lon,"
                 " s.sequence, s.arrival, s.departure, s.travel_minutes_from_previous, s.meal,"
                 " s.verified, s.flag, s.flag_sources, s.reasons, d.leg_sequence,"
+                " s.travel_mode, s.ride_minutes, s.ride_price_usd_minor, s.transit_minutes,"
+                " s.transit_leave_at, s.transit_summary, s.transit_fare_minor,"
+                " s.transit_fare_currency, s.transit_source,"
                 " h.description AS h_description, h.description_source AS h_description_source,"
                 " h.description_source_url AS h_description_source_url,"
                 " p.description AS p_description, p.description_source AS p_description_source,"
@@ -439,6 +444,21 @@ async def _days(session: AsyncSession, trip_id: uuid.UUID, shown: _Shown) -> lis
                     flag_sources=r.flag_sources,
                     reasons=r.reasons or [],
                     price=shown.money(r.p_price, r.p_currency),
+                    travel_mode=r.travel_mode,
+                    ride=None
+                    if r.ride_minutes is None
+                    else RideView(
+                        minutes=r.ride_minutes, price=shown.money(r.ride_price_usd_minor, "USD")
+                    ),
+                    transit=None
+                    if r.transit_minutes is None
+                    else TransitView(
+                        minutes=r.transit_minutes,
+                        leave_at=r.transit_leave_at,
+                        summary=r.transit_summary or "",
+                        fare=shown.money(r.transit_fare_minor, r.transit_fare_currency),
+                        source=r.transit_source,
+                    ),
                 )
             )
     return list(days.values())
@@ -516,6 +536,10 @@ def _card_request(card: dict[str, Any], words: str) -> str:
         parts.append(f"Budget {card['budget_amount']} {card.get('budget_currency') or ''}{per}.")
     if card.get("interests"):
         parts.append(f"Interests: {', '.join(card['interests'])}.")
+    if card.get("pace"):
+        parts.append(f"Pace: {card['pace']}.")
+    if card.get("rides"):
+        parts.append("Happy to pay for taxis, rideshares or public transport.")
     notes = " ".join(str(card.get("notes") or "").split())
     text_ = " ".join(parts)
     for extra in (notes, words):

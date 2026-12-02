@@ -40,13 +40,17 @@ def start_intervals(
     day_start, day_end = trip.window(day)
     if slot is not None:
         day_start, day_end = max(day_start, slot.start), min(day_end, slot.end)
+    if candidate.bar:  # evenings only, and only on a going-out night
+        if trip.bars_on(day) <= 0:
+            return []
+        day_start = max(day_start, trip.evening_from)
     intervals = []
     for window in candidate.windows.get(day, ()):
         earliest = max(window.opens, day_start)
         latest = min(window.closes, day_end) - candidate.visit_minutes
         if earliest <= latest:
             intervals.append((earliest, latest))
-    return _merge(intervals)
+    return _outside_free_time(_merge(intervals), candidate.visit_minutes, trip.free_blocks)
 
 
 def open_during_day(candidate: Candidate, day: date, trip: TripSpec) -> bool:
@@ -95,6 +99,23 @@ def forward_pass(
     if back is None or now + back > day_end:
         return None
     return PlannedDay(day, hotel.place_id, tuple(stops), travel_total + back)
+
+
+def _outside_free_time(
+    intervals: list[Interval], visit: Minutes, blocks: Sequence[tuple[Minutes, Minutes]]
+) -> list[Interval]:
+    """Start times whose visit doesn't overlap any block of free time: a visit starting at s runs
+    s..s+visit, so it may start up to `visit` before a block ends... no: it must end by the block's
+    start, or start at or after its end."""
+    for block_start, block_end in blocks:
+        kept: list[Interval] = []
+        for lo, hi in intervals:
+            if lo <= block_start - visit:  # the part that ends before the block starts
+                kept.append((lo, min(hi, block_start - visit)))
+            if hi >= block_end:  # the part that starts once the block is over
+                kept.append((max(lo, block_end), hi))
+        intervals = kept
+    return intervals
 
 
 def _merge(intervals: list[Interval]) -> list[Interval]:

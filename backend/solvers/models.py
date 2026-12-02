@@ -44,8 +44,14 @@ class MealSlot:
     end: Minutes
 
 
-# One lunch and one dinner a day, so a plan never stacks restaurants back to back.
+# Without the traveler's answer, a night holds at most this many bars (about three hours out).
+DEFAULT_BARS_PER_NIGHT = 2
+BAR_VISIT_MINUTES = 90
+
+# At most one breakfast, one lunch and one dinner a day, so a plan never stacks restaurants back
+# to back.
 DEFAULT_MEALS = (
+    MealSlot("breakfast", 8 * 60, 10 * 60 + 30),
     MealSlot("lunch", 11 * 60 + 30, 14 * 60 + 30),
     MealSlot("dinner", 17 * 60 + 30, 21 * 60 + 30),
 )
@@ -73,6 +79,9 @@ class Candidate:
     must_include: bool = False
     # A place to eat: visited only inside one of the trip's meal slots, at most one per slot a day.
     meal: bool = False
+    # A bar, pub, nightclub or beer garden: only from dinner on, only on going-out nights, and at
+    # most TripSpec.bars_on(day) a night.
+    bar: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,6 +119,14 @@ class TripSpec:
     # A different window for some dates (decision 13): a multi-city trip's arrival day starts once
     # the traveler reaches the hotel. Every other date uses day_start..day_end.
     day_windows: Mapping[date, tuple[Minutes, Minutes]] = field(default_factory=dict)
+    # Pace: at most this many stops a day, meals included (None: as many as fit).
+    max_stops: int | None = None
+    # Times kept free every day, (start, end): no visit overlaps them.
+    free_blocks: tuple[tuple[Minutes, Minutes], ...] = ()
+    # Going-out nights: date -> how many bars that night. Empty: up to DEFAULT_BARS_PER_NIGHT on any
+    # night (the traveler wasn't asked). Bars start no earlier than `evening_from`.
+    nightlife: Mapping[date, int] = field(default_factory=dict)
+    evening_from: Minutes = 17 * 60 + 30
 
     def __post_init__(self) -> None:
         if not self.dates:
@@ -133,6 +150,12 @@ class TripSpec:
     def window(self, day: date) -> tuple[Minutes, Minutes]:
         """When the traveler is out on `day`: its own window, else the trip's."""
         return self.day_windows.get(day, (self.day_start, self.day_end))
+
+    def bars_on(self, day: date) -> int:
+        """How many bars the night of `day` may hold."""
+        if not self.nightlife:
+            return DEFAULT_BARS_PER_NIGHT
+        return self.nightlife.get(day, 0)
 
 
 DropReason = Literal["closed", "no_room", "unreachable", "over_budget"]

@@ -439,6 +439,19 @@ class TripStop(Base):
     flag_sources: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     # Not in the spec's DDL: why retrieval picked the stop ("matched: jazz"), for evidence chips.
     reasons: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    # Not in the spec: how the traveler gets here (walk, ride or transit), and for a walk over 15
+    # minutes or a planned ride, the ride's estimated minutes and fare per car in US cents.
+    travel_mode: Mapped[str] = mapped_column(Text, server_default="walk")
+    ride_minutes: Mapped[int | None] = mapped_column(Integer)
+    ride_price_usd_minor: Mapped[int | None] = mapped_column(Integer)
+    # Not in the spec: public transport there (taken, or offered for a long walk): minutes door to
+    # door, when to leave (local), the lines, a typical fare and the timetables' publishers.
+    transit_minutes: Mapped[int | None] = mapped_column(Integer)
+    transit_leave_at: Mapped[time | None] = mapped_column(Time)
+    transit_summary: Mapped[str | None] = mapped_column(Text)
+    transit_fare_minor: Mapped[int | None] = mapped_column(Integer)
+    transit_fare_currency: Mapped[str | None] = mapped_column(Text)
+    transit_source: Mapped[str | None] = mapped_column(Text)
 
 
 class TripEvent(Base):

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from typing import Any
 
-from backend.harness.constraints import TripConstraints
+from backend.harness.constraints import TripConstraints, going_out_days
 from backend.money import Money
 from backend.pipeline.parse_hours import effective_spans
 from backend.rates import RateTable
@@ -25,7 +25,7 @@ from backend.retrieval.candidates import SolverInput, TripRequestParts, build
 from backend.retrieval.queries import Area, PlaceHit, PlaceQuery, merge
 from backend.retrieval.repository import PlaceRepository
 from backend.solvers import chain
-from backend.solvers.models import SolveResult, clock
+from backend.solvers.models import BAR_VISIT_MINUTES, SolveResult, clock
 
 CATEGORIES = ["attraction", "restaurant", "venue", "hotel"]
 QUIET_FLOOR = 0.2  # "quiet" means a noise score at least this good (scores run -1..1)
@@ -247,8 +247,10 @@ def solve_itinerary(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
         state.before_solve(state)
     c = state.constraints
     stops = [h for h in state.stops.values() if h.id not in state.avoid]
+    dates = tuple(c.start_date + timedelta(days=i) for i in range(c.nights))
+    nightlife, windows = nights_out(c, dates, dict(state.day_windows))
     request = TripRequestParts(
-        dates=tuple(c.start_date + timedelta(days=i) for i in range(c.nights)),
+        dates=dates,
         day_start=c.day_start,
         day_end=c.day_end,
         travelers=c.travelers,
@@ -258,7 +260,11 @@ def solve_itinerary(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
         prices_in=state.currency,
         rates=state.rates,
         must_include=frozenset(state.must_include),
-        day_windows=tuple((d, a, b) for d, (a, b) in sorted(state.day_windows.items())),
+        day_windows=tuple((d, a, b) for d, (a, b) in sorted(windows.items())),
+        max_stops=c.max_stops,
+        free_blocks=tuple((b.start, b.end) for b in c.free_blocks),
+        nightlife=nightlife,
+        rides=c.rides,
     )
     solver_input = build(
         state.repo, request, stops, list(state.hotels.values()), state.ensure_travel_times
@@ -273,6 +279,30 @@ def solve_itinerary(state: TripState, args: dict[str, Any]) -> dict[str, Any]:
     state.solver_input, state.result = solver_input, result
     state.solves += 1
     return summarize(result, state.names())
+
+
+EVENING_OUT = time(19, 30)  # when a night out starts, after dinner
+DEFAULT_OUT_UNTIL = time(23, 0)
+MINUTES_PER_BAR = BAR_VISIT_MINUTES + 15  # each bar, and getting to the next
+
+
+def nights_out(
+    c: TripConstraints, dates: tuple[date, ...], windows: dict[date, tuple[time, time]]
+) -> tuple[tuple[tuple[date, int], ...], dict[date, tuple[time, time]]]:
+    """Bars each night (none on nights in), and the day windows with going-out nights running
+    until the traveler said. Nothing said about nights out: () (bars on any evening, a couple a
+    night) and the windows unchanged."""
+    if c.nightlife_nights is None:
+        return (), windows
+    until = c.nightlife_until or DEFAULT_OUT_UNTIL
+    span = (until.hour * 60 + until.minute) - (EVENING_OUT.hour * 60 + EVENING_OUT.minute)
+    bars = max(1, round(span / MINUTES_PER_BAR))
+    out = {dates[i] for i in going_out_days(len(dates), c.nightlife_nights)}
+    windows = dict(windows)
+    for day in out:
+        start, end = windows.get(day, (c.day_start, c.day_end))
+        windows[day] = (start, max(end, until))
+    return tuple((d, bars if d in out else 0) for d in dates), windows
 
 
 SOLVE = Tool(

@@ -55,8 +55,9 @@ import json
 import time as clock
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any, Literal
+from zoneinfo import ZoneInfo
 
 import psycopg
 
@@ -69,11 +70,13 @@ from backend.harness.tools import TripState, solve_itinerary, summarize
 from backend.harness.verify import StopCheck, VerifyStage
 from backend.llm.gateway import BudgetExceeded, ChatClient, Ledger, LLMUnavailable
 from backend.rates import RateTable
+from backend.retrieval.candidates import LongLeg, TransitLookup, long_legs
 from backend.retrieval.queries import PlaceHit, PlaceQuery
 from backend.retrieval.repository import PlaceRepository
 from backend.solvers import chain
 from backend.solvers.itinerary import SolveOptions
-from backend.solvers.models import SolveResult
+from backend.solvers.models import Location, SolveResult
+from backend.transfers.transit import TransitClient, TransitRoute
 
 if TYPE_CHECKING:
     from backend.harness.legs import LegOutcome, PlannedTransfer
@@ -129,12 +132,63 @@ PREFERENCE_OPTIONS: dict[str, list[str]] = {
 }
 
 
+# Asked when the traveler wants nightlife but didn't say how much: not every trip goes out every
+# night. And when they want a relaxed trip: which times of day to keep free.
+NIGHTLIFE_QUESTION_START = "How many nights do you want to go out"
+NIGHTLIFE_OPTIONS: dict[str, list[str]] = {
+    "nights": ["One night", "Two nights", "Every night"],
+    "until": ["10 pm", "11 pm", "Midnight", "1 am"],
+}
+FREE_TIME_QUESTION_START = "Any times of day you'd like to keep free"
+FREE_TIME_OPTIONS: dict[str, list[str]] = {
+    "free": ["Mornings", "Early afternoons", "Late afternoons", "Evenings", "No set times"],
+}
+NIGHTLIFE_WORDS = ("nightlife", "bar", "pub", "club", "cocktail", "going out", "night out")
+
+
 def preferences_question(c: TripConstraints) -> str:
     where = " and ".join(leg.city for leg in c.legs) if c.legs else c.city
     return (
         f"{PREFERENCES_QUESTION_START} in {where}? Pick a few kinds of things to do, and any food"
         ' you love or want to avoid, or say "surprise me".'
     )
+
+
+def wants_nightlife(c: TripConstraints) -> bool:
+    return any(word in i.lower() for i in c.interests for word in NIGHTLIFE_WORDS)
+
+
+def planning_question(
+    c: TripConstraints, asked: Sequence[str]
+) -> tuple[str, dict[str, list[str]]] | None:
+    """What to ask before planning, in one question, with its quick answers; None: plan now. Each
+    part is asked at most once a trip (`asked`: the trip's earlier questions), so any answer,
+    even none, plans."""
+
+    def unasked(start: str) -> bool:
+        return not any(start in q for q in asked)
+
+    parts: list[str] = []
+    options: dict[str, list[str]] = {}
+    if (
+        not c.interests
+        and not any(leg.must_include for leg in c.legs)
+        and unasked(PREFERENCES_QUESTION_START)
+    ):
+        parts.append(preferences_question(c))
+        options.update(PREFERENCE_OPTIONS)
+    if wants_nightlife(c) and c.nightlife_nights is None and unasked(NIGHTLIFE_QUESTION_START):
+        parts.append(
+            f"{NIGHTLIFE_QUESTION_START} on this {c.nights}-night trip, and until when? Bars are"
+            " planned from dinner on, about an hour and a half each."
+        )
+        options.update(NIGHTLIFE_OPTIONS)
+    if c.pace == "relaxed" and not c.free_blocks and unasked(FREE_TIME_QUESTION_START):
+        parts.append(f"{FREE_TIME_QUESTION_START}? Nothing will be planned then.")
+        options.update(FREE_TIME_OPTIONS)
+    if not parts:
+        return None
+    return " ".join(parts), options
 
 
 # The spec's wording, verbatim. Code puts it above every basic itinerary; the model never writes it.
@@ -190,6 +244,8 @@ class TripOutcome:
     use_agent: bool = field(default=True, repr=False)  # settings.planner_use_agent
     # Quick answers offered with a preferences question: {"activities": [...], "food": [...]}.
     question_options: dict[str, list[str]] | None = None
+    # Stops reached by a walk over 15 minutes, by (day, stop id): the ride taken, or offered.
+    long_legs: dict[tuple[date, str], LongLeg] = field(default_factory=dict)
 
     @property
     def walking_times(self) -> Literal["real", "estimated"] | None:
@@ -286,17 +342,12 @@ def plan_request(
     outcome.constraints = constraints
     outcome.event("parsed", constraints.model_dump_json())
     outcome.legs = [multi.LegOutcome.waiting(1, constraints)]
-    # Nothing said about what they like: ask once, with quick answers, rather than guess. Standard
-    # planning searches by interest, so without any it would only find "top sights".
-    if (
-        ask_preferences
-        and not constraints.interests
-        and not any(leg.must_include for leg in constraints.legs)
-        and not any(q.startswith(PREFERENCES_QUESTION_START) for q in asked)
-    ):
+    # Ask once, with quick answers, rather than guess: what they like when they said nothing
+    # (standard planning searches by interest, so without any it would only find "top sights"),
+    # how many nights out when they want nightlife, and what to keep free on a relaxed trip.
+    if ask_preferences and (question := planning_question(constraints, asked)) is not None:
         outcome.status = "clarify"
-        outcome.question = preferences_question(constraints)
-        outcome.question_options = dict(PREFERENCE_OPTIONS)
+        outcome.question, outcome.question_options = question
         outcome.event("parsed", f"needs clarification: {outcome.question}")
         return outcome
     if constraints.multi_city:
@@ -431,6 +482,9 @@ def plan_city(
             "solved", "walking times are estimated from distance: no walking routes for this city"
         )
     planned = {s.place_id for d in state.result.days for s in d.stops}
+    outcome.long_legs = long_legs(
+        state.solver_input, state.result, _transit(state.repo, state.city)
+    )
     if verification is not None:
         outcome.checks = verification.stop_checks(planned)
         if (reason := verification.degraded_reason(planned)) is not None:
@@ -468,6 +522,48 @@ class _Budget:
 
     def room_for_a_call(self) -> bool:
         return self.left() >= get_settings().llm_timeout_seconds
+
+
+def _transit_client() -> TransitClient | None:
+    url = get_settings().transit_service_url
+    return TransitClient(url) if url else None
+
+
+def _ask_for_transit(repo: PlaceRepository, city: str) -> None:
+    """Have the transit service gather the city's timetables while the trip plans (best-effort:
+    a city that isn't ready yet gets taxi estimates this time)."""
+    client = _transit_client()
+    if client is None:
+        return
+    try:
+        info = repo.city_info(city)
+    except (psycopg.Error, LookupError, ValueError):
+        return
+    if info.lat is not None and info.lon is not None:
+        client.ensure(city, info.lat, info.lon)
+
+
+def _transit(repo: PlaceRepository, city: str) -> TransitLookup | None:
+    """Public transport routes in the city, in its local time; None without the service."""
+    client = _transit_client()
+    if client is None:
+        return None
+    try:
+        zone = ZoneInfo(repo.city_info(city).timezone)
+    except (psycopg.Error, LookupError, ValueError):
+        return None
+
+    def lookup(a: Location, b: Location, day: date, arrive: int) -> tuple[TransitRoute, int] | None:
+        by = datetime.combine(day, time(arrive // 60 % 24, arrive % 60), zone)
+        route = client.route(city, (a.lat, a.lon), (b.lat, b.lon), by)
+        if route is None:
+            return None
+        leave = route.leave_at.astimezone(zone)
+        if leave.date() != day:
+            return None  # leaves the day before: not a sensible suggestion
+        return replace(route, leave_at=leave), leave.hour * 60 + leave.minute
+
+    return lookup
 
 
 def _resolve(
@@ -518,6 +614,7 @@ def _resolve(
         else:
             outcome.event("building", f"{name!r} is {city}")
     outcome.city = city
+    _ask_for_transit(repo, city)
     currency = repo.city_currency(city)
     # A budget stated without a currency is in the traveler's own, else the destination's.
     outcome.constraints = outcome.constraints.with_budget_currency(
@@ -737,6 +834,7 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
         if outcome.fx_rate_date is None
         else str(outcome.fx_rate_date),
         "live_checks": _live_checks(outcome),
+        "getting_around": getting_around(outcome),
     }
     if not budget.room_for_a_call():
         outcome.event("degraded", f"explanation skipped: {budget.left():.0f}s left")
@@ -794,9 +892,47 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
         return (
             f"Your {outcome.constraints.nights}-night plan is ready: every stop fits its"
             f"{' known' if checks['hours_unconfirmed'] else ''} opening hours and {walking}."
-            f" {budget_note}{warnings}{given_up}"
+            f"{_getting_around_note(getting_around(outcome))} {budget_note}{warnings}{given_up}"
         )
     return f"No plan fits as asked: {outcome.result.binding_constraint}.{given_up}"
+
+
+def getting_around(outcome: TripOutcome) -> dict[str, Any]:
+    """How the plan gets to stops beyond a 15-minute walk, by name, for the explanation: rides and
+    public transport it takes, and long walks it offers them for. Their times and fares are
+    estimates."""
+    paying = bool(outcome.constraints and outcome.constraints.rides)
+    by_ride: list[str] = []
+    by_transit: list[dict[str, str]] = []
+    long_walks: list[str] = []
+    for (_, pid), leg in sorted(outcome.long_legs.items()):
+        name = outcome.names.get(pid, pid)
+        if leg.mode == "ride":
+            by_ride.append(name)
+        elif leg.mode == "transit" and leg.transit is not None:
+            by_transit.append({"to": name, "lines": leg.transit.summary})
+        else:
+            long_walks.append(name)
+    return {
+        "pays_for_rides_and_transit": paying,
+        "by_ride": by_ride,
+        "by_transit": by_transit,
+        "long_walks_with_other_options": long_walks,
+    }
+
+
+def _getting_around_note(g: dict[str, Any]) -> str:
+    """The template's sentence about rides and transit; empty when every leg is a short walk."""
+    taken = [*(f"a taxi to {n}" for n in g["by_ride"]),
+             *(f"{t['lines']} to {t['to']}" for t in g["by_transit"])]  # fmt: skip
+    note = ""
+    if taken:
+        note += f" Longer hops use {', '.join(taken)}; their times and fares are estimates."
+    if g["long_walks_with_other_options"]:
+        note += (
+            " Walks over 15 minutes show a public transport or taxi option you can take instead."
+        )
+    return note
 
 
 def _live_checks(outcome: TripOutcome) -> dict[str, list[str]]:

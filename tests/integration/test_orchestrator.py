@@ -75,9 +75,9 @@ def test_request_to_explained_itinerary(
     assert outcome.explanation.startswith("Two days of jazz")
     assert [e[0] for e in outcome.events] == ["parsed", "retrieved", "solved", "rendered"]
     assert outcome.prompt_versions == {
-        "parse": "parse@v5",
+        "parse": "parse@v6",
         "agent": "agent@v1",
-        "explain": "explain@v8",
+        "explain": "explain@v9",
         "basic": "basic@v1",
     }
     # 6 calls, each charged $0.01 by the fake
