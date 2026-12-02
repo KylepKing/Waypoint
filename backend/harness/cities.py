@@ -11,12 +11,15 @@
 4. Otherwise build it (backend/pipeline/on_demand.py) and commit, so the next trip there is fast.
 
 A build failure (OSM services down) is `Failed`: the harness then falls back to basic mode, the
-ladder's last rung, as decision 8 says.
+ladder's last rung, as decision 8 says. With a `fallback` (the worker's), a build that fails
+because the public Overpass servers are down is tried once more from the region's Geofabrik
+extract, by the builder service (backend/jobs/geofabrik_fallback.py), before giving up.
 """
 
 import logging
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -48,6 +51,7 @@ class Found:
     slug: str
     built: bool  # True when this request built it
     counts: dict[str, int]
+    source: str = "OpenStreetMap"  # where a built city came from: Overpass, or a Geofabrik extract
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,9 @@ class OnDemandCities:
     model_name: str
     timezone_at: TimezoneAt
     today: date
+    # Builds the city from a Geofabrik extract when Overpass fails: (place, deadline) -> slug or
+    # None. None: no fallback (tests, the command line).
+    fallback: Callable[[Located, float | None], str | None] | None = None
 
     def resolve(
         self,
@@ -124,6 +131,16 @@ class OnDemandCities:
             )
         except BuildFailed as exc:
             self.conn.rollback()
+            if self.fallback is not None:
+                logger.info("Overpass build of %s failed (%s): trying Geofabrik", best.name, exc)
+                full = None if deadline_seconds is None else time.monotonic() + deadline_seconds
+                slug = self.fallback(best, full)
+                if slug is not None:
+                    return Found(slug, built=True, counts={}, source="a Geofabrik extract")
+                return Failed(
+                    f"couldn't build {best.display_name}: {exc}; the Geofabrik build didn't"
+                    " finish in time (it carries on, so the next trip there finds it)"
+                )
             return Failed(f"couldn't build {best.display_name}: {exc}")
         except Exception:
             self.conn.rollback()

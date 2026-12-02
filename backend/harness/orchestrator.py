@@ -513,7 +513,8 @@ def _resolve(
         city, outcome.city_built = resolved.slug, resolved.built
         if resolved.built:
             found = ", ".join(f"{v} {k}" for k, v in resolved.counts.items() if k in COUNTED)
-            outcome.event("building", f"built {city} from OpenStreetMap: {found}")
+            detail = f": {found}" if found else ""
+            outcome.event("building", f"built {city} from {resolved.source}{detail}")
         else:
             outcome.event("building", f"{name!r} is {city}")
     outcome.city = city
