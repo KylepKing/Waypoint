@@ -834,6 +834,7 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
         if outcome.fx_rate_date is None
         else str(outcome.fx_rate_date),
         "live_checks": _live_checks(outcome),
+        "getting_around": getting_around(outcome),
     }
     if not budget.room_for_a_call():
         outcome.event("degraded", f"explanation skipped: {budget.left():.0f}s left")
@@ -891,9 +892,47 @@ def _explain(llm: ChatClient, outcome: TripOutcome, missing: list[str], budget: 
         return (
             f"Your {outcome.constraints.nights}-night plan is ready: every stop fits its"
             f"{' known' if checks['hours_unconfirmed'] else ''} opening hours and {walking}."
-            f" {budget_note}{warnings}{given_up}"
+            f"{_getting_around_note(getting_around(outcome))} {budget_note}{warnings}{given_up}"
         )
     return f"No plan fits as asked: {outcome.result.binding_constraint}.{given_up}"
+
+
+def getting_around(outcome: TripOutcome) -> dict[str, Any]:
+    """How the plan gets to stops beyond a 15-minute walk, by name, for the explanation: rides and
+    public transport it takes, and long walks it offers them for. Their times and fares are
+    estimates."""
+    paying = bool(outcome.constraints and outcome.constraints.rides)
+    by_ride: list[str] = []
+    by_transit: list[dict[str, str]] = []
+    long_walks: list[str] = []
+    for (_, pid), leg in sorted(outcome.long_legs.items()):
+        name = outcome.names.get(pid, pid)
+        if leg.mode == "ride":
+            by_ride.append(name)
+        elif leg.mode == "transit" and leg.transit is not None:
+            by_transit.append({"to": name, "lines": leg.transit.summary})
+        else:
+            long_walks.append(name)
+    return {
+        "pays_for_rides_and_transit": paying,
+        "by_ride": by_ride,
+        "by_transit": by_transit,
+        "long_walks_with_other_options": long_walks,
+    }
+
+
+def _getting_around_note(g: dict[str, Any]) -> str:
+    """The template's sentence about rides and transit; empty when every leg is a short walk."""
+    taken = [*(f"a taxi to {n}" for n in g["by_ride"]),
+             *(f"{t['lines']} to {t['to']}" for t in g["by_transit"])]  # fmt: skip
+    note = ""
+    if taken:
+        note += f" Longer hops use {', '.join(taken)}; their times and fares are estimates."
+    if g["long_walks_with_other_options"]:
+        note += (
+            " Walks over 15 minutes show a public transport or taxi option you can take instead."
+        )
+    return note
 
 
 def _live_checks(outcome: TripOutcome) -> dict[str, list[str]]:

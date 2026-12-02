@@ -643,6 +643,7 @@ def leg_facts(sub: core.TripOutcome, leg: LegOutcome) -> dict[str, Any]:
             named_places_not_found=sub.missing,
             walking_times="estimated" if sub.walking_estimate else "real",
             live_checks=core._live_checks(sub),
+            getting_around=core.getting_around(sub),
         )
     return entry
 

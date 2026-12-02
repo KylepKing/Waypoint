@@ -139,7 +139,7 @@ def test_two_cities_are_planned_leg_by_leg_and_joined(
     assert outcome.legs[1].budget.minor == outcome.legs[0].budget.minor
 
     assert outcome.explanation == "Lakeside, then Hillside by bus."
-    assert outcome.prompt_versions["explain_trip"] == "explain_trip@v1"
+    assert outcome.prompt_versions["explain_trip"] == "explain_trip@v2"
     stages = [e for e in outcome.events if e[0] in ("transfers", "solved")]
     assert any(d.startswith("Lakeside → Hillside") for _, d in stages)
     assert any(d.startswith("Hillside: ") for s, d in outcome.events if s == "solved")

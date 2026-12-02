@@ -1,7 +1,7 @@
 """Pace, nights out, free time and rides (decision 13): read from the request and the card, asked
 about once when missing, and turned into what the solvers need."""
 
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from backend.harness.constraints import (
@@ -112,3 +112,30 @@ def test_a_ride_is_priced_from_distance() -> None:
     r = ride(3.0)  # about 4 km by road
     assert 15 <= r.minutes <= 20
     assert r.price_usd == Decimal("10.59")
+
+
+def test_the_summary_is_told_how_the_plan_gets_around() -> None:
+    from backend.harness.orchestrator import TripOutcome, _getting_around_note, getting_around
+    from backend.retrieval.candidates import LongLeg
+    from backend.transfers.rides import Ride
+    from backend.transfers.transit import TransitRoute
+
+    day = date(2031, 3, 12)
+    bus = TransitRoute(datetime(2031, 3, 12, 10), 25, "Bus 11", None, None, "NORTA")
+    outcome = TripOutcome(request="r", constraints=trip(rides=True))
+    outcome.names = {"a": "Audubon Park", "b": "City Park", "c": "Garden District"}
+    outcome.long_legs = {
+        (day, "a"): LongLeg("ride", Ride(20, Decimal("15"))),
+        (day, "b"): LongLeg("transit", Ride(15, Decimal("9")), bus),
+        (day, "c"): LongLeg("walk", Ride(12, Decimal("8"))),
+    }
+    g = getting_around(outcome)
+    assert g == {
+        "pays_for_rides_and_transit": True,
+        "by_ride": ["Audubon Park"],
+        "by_transit": [{"to": "City Park", "lines": "Bus 11"}],
+        "long_walks_with_other_options": ["Garden District"],
+    }
+    note = _getting_around_note(g)
+    assert "a taxi to Audubon Park" in note and "Bus 11 to City Park" in note
+    assert _getting_around_note(getting_around(TripOutcome(request="r"))) == ""
