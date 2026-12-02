@@ -145,8 +145,23 @@ def from_card(card: dict[str, Any], parsed: TripConstraints | None) -> TripConst
     base = (
         {}
         if parsed is None
-        else parsed.model_dump(include={"lodging_prefs", "day_start", "day_end"})
+        else parsed.model_dump(
+            include={
+                "lodging_prefs",
+                "day_start",
+                "day_end",
+                "pace",
+                "free_blocks",
+                "nightlife_nights",
+                "nightlife_until",
+                "rides",
+            }
+        )
     )
+    if card.get("pace"):  # the card's choice wins over what the notes suggest
+        base["pace"] = card["pace"]
+    if card.get("rides"):
+        base["rides"] = True
     return TripConstraints(
         city=legs[0].city,
         region=legs[0].region,
@@ -833,6 +848,7 @@ def _join(outcome: core.TripOutcome, subs: list[core.TripOutcome], legs: list[Le
         outcome.names.update(s.names)
         outcome.reasons.update(s.reasons)
         outcome.checks.update(s.checks)
+        outcome.long_legs.update(s.long_legs)
         outcome.relaxed.extend(
             f"in {s.constraints.city if s.constraints else '?'}, {r}" for r in s.relaxed
         )

@@ -42,6 +42,11 @@ export interface Stop {
   flag_sources: string[];
   reasons: string[];
   price: Money | null;
+  // How the traveler gets here: on foot, or a ride (taxi or rideshare) the plan pays for.
+  // Optional for a backend from before rides.
+  travel_mode?: "walk" | "ride";
+  // A walk over 15 minutes, or a planned ride: the ride's estimated time and fare (per car).
+  ride?: { minutes: number; price: Money | null } | null;
 }
 
 export interface Day {
@@ -130,6 +135,8 @@ export interface TripCard {
   budget_per: "total" | "person";
   interests: string[];
   notes: string;
+  pace?: "relaxed" | "balanced" | "packed" | null; // null: read from the notes, else balanced
+  rides?: boolean; // willing to pay for taxis or rideshares, out of the budget
 }
 
 export function searchPlaces(q: string): Promise<PlaceHit[]> {
@@ -193,7 +200,8 @@ export interface TripView {
   // Thorough planning: an AI agent chose the searches. Optional for a backend from before it.
   agent?: boolean;
   // Set when the trip stopped ("clarify") to ask what the traveler likes: chips to pick from.
-  question_options?: { activities: string[]; food: string[] } | null;
+  // Sections: activities, food (what they like); nights, until (nights out); free (free time).
+  question_options?: Partial<Record<"activities" | "food" | "nights" | "until" | "free", string[]>> | null;
 }
 
 export async function getTrip(tripId: string): Promise<TripView> {

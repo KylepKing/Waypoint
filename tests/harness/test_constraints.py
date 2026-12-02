@@ -66,7 +66,7 @@ def test_the_model_can_ask_outright() -> None:
 
 def test_prompts_carry_a_version() -> None:
     prompt = prompts.load("parse")
-    assert prompt.id == "parse@v5"
+    assert prompt.id == "parse@v6"
     assert "$today" not in prompt.render(today=TODAY, cities="X")
 
 

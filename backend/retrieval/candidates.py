@@ -16,7 +16,7 @@ hotel and the prices that are known. The checker reports unknown costs as unveri
 
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date, time
 
 from backend.money import Money
@@ -27,15 +27,25 @@ from backend.retrieval.queries import PlaceHit
 from backend.retrieval.repository import PlaceHours, PlaceRepository
 from backend.retrieval.typical_hours import typical_weekly
 from backend.solvers.models import (
+    BAR_VISIT_MINUTES,
     DEFAULT_MEALS,
     Candidate,
     Hotel,
     Location,
     MealSlot,
+    SolveResult,
     TimeWindow,
     TravelMatrix,
     TripSpec,
     minutes_of,
+)
+from backend.transfers.rides import (
+    LONG_WALK_MINUTES,
+    RIDES_PER_DAY,
+    TYPICAL_RIDE_KM,
+    Ride,
+    km_between,
+    ride,
 )
 
 NEUTRAL_VALUE = 50
@@ -62,6 +72,11 @@ class TripRequestParts:
     meals: tuple[MealSlot, ...] = DEFAULT_MEALS
     # Dates with their own window (a multi-city trip's arrival day), as clock times.
     day_windows: tuple[tuple[date, time, time], ...] = ()
+    max_stops: int | None = None  # pace: stops a day, meals included
+    free_blocks: tuple[tuple[time, time], ...] = ()  # kept free every day
+    nightlife: tuple[tuple[date, int], ...] = ()  # going-out nights and their bars; () any night
+    # Willing to pay for rides: a walk over LONG_WALK_MINUTES is planned as a ride when faster.
+    rides: bool = False
 
     def price(self, minor: int | None) -> int:
         """A place's price in the request's currency; unknown counts as 0."""
@@ -83,6 +98,9 @@ class TripRequestParts:
             currency=self.currency,
             meals=self.meals,
             day_windows={d: (minutes_of(a), minutes_of(b)) for d, a, b in self.day_windows},
+            max_stops=self.max_stops,
+            free_blocks=tuple((minutes_of(a), minutes_of(b)) for a, b in self.free_blocks),
+            nightlife=dict(self.nightlife),
         )
 
 
@@ -100,6 +118,8 @@ class SolverInput:
     # Stops with no hours from any source, given typical hours for their kind of place (8b.5):
     # each one planned must be flagged hours_unconfirmed.
     hours_assumed: frozenset[str] = frozenset()
+    # Pairs planned as a ride instead of a long walk (the traveler pays for rides): their estimate.
+    rides: dict[tuple[str, str], Ride] = field(default_factory=dict)
 
 
 EnsureTravelTimes = Callable[[Sequence[str]], object]
@@ -155,15 +175,16 @@ def build(
                 place_id=hit.id,
                 name=hit.name,
                 location=Location(hit.lat, hit.lon),
-                visit_minutes=hit.visit_min_minutes,
+                visit_minutes=BAR_VISIT_MINUTES if hit.bar else hit.visit_min_minutes,
                 value=values[hit.id],
                 price_minor=request.price(hit.price_minor),
                 windows=windows,
                 must_include=hit.id in request.must_include,
                 meal=hit.category in MEAL_CATEGORIES,
+                bar=hit.bar,
             )
         )
-    seconds = repo.travel_seconds(ids, mode)
+    seconds = dict(repo.travel_seconds(ids, mode))
     unrouted = False
     if estimated:  # stored (real) times still win where there are any
         seconds = {**estimate_walking_seconds([*stops, *hotels]), **seconds}
@@ -176,8 +197,21 @@ def build(
         }
         seconds = {**seconds, **guesses}
         unrouted = bool(guesses)
+    rides: dict[tuple[str, str], Ride] = {}
+    if request.rides:  # a long walk becomes a ride where that's faster
+        where = {h.id: (h.lat, h.lon) for h in [*stops, *hotels]}
+        for (a, b), walk in list(seconds.items()):
+            if walk <= LONG_WALK_MINUTES * 60 or a not in where or b not in where:
+                continue
+            option = ride(km_between(*where[a], *where[b]))
+            if option.minutes * 60 < walk:
+                seconds[(a, b)] = option.minutes * 60
+                rides[(a, b)] = option
+    trip = request.trip_spec()
+    if request.rides and trip.budget_minor is not None:
+        trip = replace(trip, budget_minor=max(0, trip.budget_minor - ride_allowance(request)))
     return SolverInput(
-        trip=request.trip_spec(),
+        trip=trip,
         candidates=candidates,
         hotels=[
             Hotel(h.id, h.name, Location(h.lat, h.lon), request.price(h.price_minor))
@@ -188,7 +222,53 @@ def build(
         travel_estimated=estimated,
         travel_unrouted=unrouted,
         hours_assumed=frozenset(assumed),
+        rides=rides,
     )
+
+
+def ride_allowance(request: TripRequestParts) -> int:
+    """What a trip with rides holds back from its budget for them, in the budget's currency: a
+    few typical rides a day. The plan's own rides are priced once it's made."""
+    usd = ride(TYPICAL_RIDE_KM).price_usd * RIDES_PER_DAY * len(request.dates)
+    cents = Money(int(usd * 100), "USD")
+    if request.currency in (None, "USD"):
+        return cents.minor
+    if request.rates is None or not request.rates.can_convert("USD", request.currency):
+        return 0  # no way to price it: the plan says what its rides cost instead
+    return request.rates.convert(cents, request.currency).minor
+
+
+@dataclass(frozen=True)
+class LongLeg:
+    """The way to a stop when walking there takes more than LONG_WALK_MINUTES."""
+
+    planned: bool  # True: the plan takes the ride; False: it walks, and the ride is a tip
+    ride: Ride
+
+
+def long_legs(si: SolverInput, result: SolveResult) -> dict[tuple[date, str], LongLeg]:
+    """Each planned stop reached by a long walk, by (day, stop id): the ride the plan takes there,
+    or a ride estimate to offer instead of the walk."""
+    where = {c.place_id: c.location for c in si.candidates}
+    where.update({h.place_id: h.location for h in si.hotels})
+    out: dict[tuple[date, str], LongLeg] = {}
+    for day in result.days:
+        previous = day.hotel_id
+        for stop in day.stops:
+            pair = (previous, stop.place_id)
+            if pair in si.rides:
+                out[(day.date, stop.place_id)] = LongLeg(True, si.rides[pair])
+            elif (
+                stop.travel_minutes_from_previous > LONG_WALK_MINUTES
+                and previous in where
+                and stop.place_id in where
+            ):
+                a, b = where[previous], where[stop.place_id]
+                option = ride(km_between(a.lat, a.lon, b.lat, b.lon))
+                if option.minutes < stop.travel_minutes_from_previous:
+                    out[(day.date, stop.place_id)] = LongLeg(False, option)
+            previous = stop.place_id
+    return out
 
 
 def _no_hours_on(hours: PlaceHours | None, dates: Sequence[date]) -> bool:

@@ -20,7 +20,7 @@ import json
 import re
 from datetime import date, time
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
@@ -59,6 +59,24 @@ class OpenSlots(BaseModel):
         return self
 
 
+Pace = Literal["relaxed", "balanced", "packed"]
+# Stops a day, meals included, at each pace (decision 13: a lax trip has fewer than 8).
+PACE_STOPS: dict[str, int] = {"relaxed": 5, "balanced": 8, "packed": 11}
+
+
+class FreeBlock(BaseModel):
+    """A time of day the traveler keeps free, every day of the trip."""
+
+    start: time
+    end: time
+
+    @model_validator(mode="after")
+    def _order(self) -> "FreeBlock":
+        if self.start >= self.end:
+            raise ValueError("a free block must start before it ends")
+        return self
+
+
 class TripConstraints(BaseModel):
     city: str
     region: str | None = None  # "Maine", if the traveler said which
@@ -77,6 +95,12 @@ class TripConstraints(BaseModel):
     # Every city in order; empty means the one city above (filled in by the validator).
     legs: list[LegRequest] = []
     open_slots: OpenSlots | None = None
+    pace: Pace | None = None  # None: not said (planned as balanced)
+    free_blocks: list[FreeBlock] = []
+    # Nights out: how many (None: not said; 0: none) and until when (None: not said).
+    nightlife_nights: int | None = Field(default=None, ge=0, le=MAX_NIGHTS)
+    nightlife_until: time | None = None
+    rides: bool = False  # willing to pay for taxis or rideshares, from the budget
 
     @model_validator(mode="after")
     def _day_window(self) -> "TripConstraints":
@@ -125,6 +149,10 @@ class TripConstraints(BaseModel):
         return self.model_copy(update={"budget_currency": currency})
 
     @property
+    def max_stops(self) -> int:
+        return PACE_STOPS[self.pace or "balanced"]
+
+    @property
     def multi_city(self) -> bool:
         return len(self.legs) > 1 or self.open_slots is not None
 
@@ -149,6 +177,23 @@ class TripConstraints(BaseModel):
             must_include=leg.must_include,
             must_avoid=leg.must_avoid,
             legs=[leg.model_copy(update={"nights": nights})],
+            pace=self.pace,
+            free_blocks=self.free_blocks,
+            nightlife_nights=self.leg_nightlife(start, nights),
+            nightlife_until=self.nightlife_until,
+            rides=self.rides,
+        )
+
+    def leg_nightlife(self, start: date, nights: int) -> int | None:
+        """The nights out that fall in a leg: the trip's nights out spread evenly over the trip,
+        so each leg gets its share."""
+        if self.nightlife_nights is None:
+            return None
+        offset = (start - self.start_date).days
+        return sum(
+            1
+            for d in going_out_days(self.nights, self.nightlife_nights)
+            if offset <= d < offset + nights
         )
 
     def leg_nights(self, extra: int = 0) -> list[int]:
@@ -163,6 +208,16 @@ class TripConstraints(BaseModel):
         for n, i in enumerate(unsaid):
             nights[i] = each + (1 if n < odd else 0)
         return nights
+
+
+def going_out_days(nights: int, going_out: int) -> list[int]:
+    """Which of a trip's evenings (0 = the first) to go out on: `going_out` of them, spread
+    evenly, ending on the last night rather than the first."""
+    going_out = max(0, min(going_out, nights))
+    if going_out == 0:
+        return []
+    step = nights / going_out
+    return sorted({min(nights - 1, int(nights - 1 - i * step)) for i in range(going_out)})
 
 
 class ClarificationNeeded(Exception):
@@ -193,6 +248,12 @@ _SLOTS_SCHEMA: dict[str, Any] = {
     "required": ["min", "max"],
     "additionalProperties": False,
 }
+_BLOCK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"start": {"type": "string"}, "end": {"type": "string"}},
+    "required": ["start", "end"],
+    "additionalProperties": False,
+}
 PARSE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -209,6 +270,11 @@ PARSE_SCHEMA: dict[str, Any] = {
         "lodging_prefs": _STRING_LIST,
         "day_start": {"type": "string"},
         "day_end": {"type": "string"},
+        "pace": {"type": ["string", "null"], "enum": ["relaxed", "balanced", "packed", None]},
+        "free_blocks": {"type": "array", "items": _BLOCK_SCHEMA},
+        "nightlife_nights": {"type": ["integer", "null"]},
+        "nightlife_until": {"type": ["string", "null"]},
+        "rides": {"type": "boolean"},
     },
     "additionalProperties": False,
 }
@@ -264,8 +330,10 @@ def parse_request(
 
 
 def to_constraints(data: dict[str, Any]) -> TripConstraints:
-    """Constraints from the parse stage's JSON (version 5: legs). Version 4's single city, region,
-    country and place lists are still read, so recorded replies and fixtures keep working."""
+    """Constraints from the parse stage's JSON (version 6: pace, free time, nightlife, rides;
+    version 5: legs). Version 4's single city, region, country and place lists are still read,
+    and fields an older version lacks take their defaults, so recorded replies and fixtures keep
+    working."""
     budget = data.get("budget_amount")
     currency = data.get("budget_currency")
     if "legs" in data:
@@ -304,7 +372,24 @@ def to_constraints(data: dict[str, Any]) -> TripConstraints:
         day_end=time.fromisoformat(data["day_end"]),
         must_include=first.must_include,
         must_avoid=first.must_avoid,
+        pace=data.get("pace") or None,
+        free_blocks=[
+            FreeBlock(start=time.fromisoformat(b["start"]), end=_clock_end(b["end"]))
+            for b in data.get("free_blocks") or []
+        ],
+        nightlife_nights=data.get("nightlife_nights"),
+        nightlife_until=(
+            _clock_end(data["nightlife_until"]) if data.get("nightlife_until") else None
+        ),
+        rides=bool(data.get("rides", False)),
     )
+
+
+def _clock_end(value: str) -> time:
+    """An end time; "24:00" (or "00:00", midnight) is the last minute of the day."""
+    if value.strip() in ("24:00", "00:00"):
+        return time(23, 59)
+    return time.fromisoformat(value)
 
 
 def _leg(data: dict[str, Any]) -> LegRequest:

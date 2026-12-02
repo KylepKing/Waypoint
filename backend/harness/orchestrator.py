@@ -69,6 +69,7 @@ from backend.harness.tools import TripState, solve_itinerary, summarize
 from backend.harness.verify import StopCheck, VerifyStage
 from backend.llm.gateway import BudgetExceeded, ChatClient, Ledger, LLMUnavailable
 from backend.rates import RateTable
+from backend.retrieval.candidates import LongLeg, long_legs
 from backend.retrieval.queries import PlaceHit, PlaceQuery
 from backend.retrieval.repository import PlaceRepository
 from backend.solvers import chain
@@ -129,12 +130,63 @@ PREFERENCE_OPTIONS: dict[str, list[str]] = {
 }
 
 
+# Asked when the traveler wants nightlife but didn't say how much: not every trip goes out every
+# night. And when they want a relaxed trip: which times of day to keep free.
+NIGHTLIFE_QUESTION_START = "How many nights do you want to go out"
+NIGHTLIFE_OPTIONS: dict[str, list[str]] = {
+    "nights": ["One night", "Two nights", "Every night"],
+    "until": ["10 pm", "11 pm", "Midnight", "1 am"],
+}
+FREE_TIME_QUESTION_START = "Any times of day you'd like to keep free"
+FREE_TIME_OPTIONS: dict[str, list[str]] = {
+    "free": ["Mornings", "Early afternoons", "Late afternoons", "Evenings", "No set times"],
+}
+NIGHTLIFE_WORDS = ("nightlife", "bar", "pub", "club", "cocktail", "going out", "night out")
+
+
 def preferences_question(c: TripConstraints) -> str:
     where = " and ".join(leg.city for leg in c.legs) if c.legs else c.city
     return (
         f"{PREFERENCES_QUESTION_START} in {where}? Pick a few kinds of things to do, and any food"
         ' you love or want to avoid, or say "surprise me".'
     )
+
+
+def wants_nightlife(c: TripConstraints) -> bool:
+    return any(word in i.lower() for i in c.interests for word in NIGHTLIFE_WORDS)
+
+
+def planning_question(
+    c: TripConstraints, asked: Sequence[str]
+) -> tuple[str, dict[str, list[str]]] | None:
+    """What to ask before planning, in one question, with its quick answers; None: plan now. Each
+    part is asked at most once a trip (`asked`: the trip's earlier questions), so any answer,
+    even none, plans."""
+
+    def unasked(start: str) -> bool:
+        return not any(start in q for q in asked)
+
+    parts: list[str] = []
+    options: dict[str, list[str]] = {}
+    if (
+        not c.interests
+        and not any(leg.must_include for leg in c.legs)
+        and unasked(PREFERENCES_QUESTION_START)
+    ):
+        parts.append(preferences_question(c))
+        options.update(PREFERENCE_OPTIONS)
+    if wants_nightlife(c) and c.nightlife_nights is None and unasked(NIGHTLIFE_QUESTION_START):
+        parts.append(
+            f"{NIGHTLIFE_QUESTION_START} on this {c.nights}-night trip, and until when? Bars are"
+            " planned from dinner on, about an hour and a half each."
+        )
+        options.update(NIGHTLIFE_OPTIONS)
+    if c.pace == "relaxed" and not c.free_blocks and unasked(FREE_TIME_QUESTION_START):
+        parts.append(f"{FREE_TIME_QUESTION_START}? Nothing will be planned then.")
+        options.update(FREE_TIME_OPTIONS)
+    if not parts:
+        return None
+    return " ".join(parts), options
 
 
 # The spec's wording, verbatim. Code puts it above every basic itinerary; the model never writes it.
@@ -190,6 +242,8 @@ class TripOutcome:
     use_agent: bool = field(default=True, repr=False)  # settings.planner_use_agent
     # Quick answers offered with a preferences question: {"activities": [...], "food": [...]}.
     question_options: dict[str, list[str]] | None = None
+    # Stops reached by a walk over 15 minutes, by (day, stop id): the ride taken, or offered.
+    long_legs: dict[tuple[date, str], LongLeg] = field(default_factory=dict)
 
     @property
     def walking_times(self) -> Literal["real", "estimated"] | None:
@@ -286,17 +340,12 @@ def plan_request(
     outcome.constraints = constraints
     outcome.event("parsed", constraints.model_dump_json())
     outcome.legs = [multi.LegOutcome.waiting(1, constraints)]
-    # Nothing said about what they like: ask once, with quick answers, rather than guess. Standard
-    # planning searches by interest, so without any it would only find "top sights".
-    if (
-        ask_preferences
-        and not constraints.interests
-        and not any(leg.must_include for leg in constraints.legs)
-        and not any(q.startswith(PREFERENCES_QUESTION_START) for q in asked)
-    ):
+    # Ask once, with quick answers, rather than guess: what they like when they said nothing
+    # (standard planning searches by interest, so without any it would only find "top sights"),
+    # how many nights out when they want nightlife, and what to keep free on a relaxed trip.
+    if ask_preferences and (question := planning_question(constraints, asked)) is not None:
         outcome.status = "clarify"
-        outcome.question = preferences_question(constraints)
-        outcome.question_options = dict(PREFERENCE_OPTIONS)
+        outcome.question, outcome.question_options = question
         outcome.event("parsed", f"needs clarification: {outcome.question}")
         return outcome
     if constraints.multi_city:
@@ -431,6 +480,7 @@ def plan_city(
             "solved", "walking times are estimated from distance: no walking routes for this city"
         )
     planned = {s.place_id for d in state.result.days for s in d.stops}
+    outcome.long_legs = long_legs(state.solver_input, state.result)
     if verification is not None:
         outcome.checks = verification.stop_checks(planned)
         if (reason := verification.degraded_reason(planned)) is not None:

@@ -64,6 +64,7 @@ class PlaceHit:
     price_minor: int | None
     aspects: dict[str, float] = field(default_factory=dict)
     reasons: tuple[str, ...] = ()  # why it was retrieved, for the explanation and the UI
+    bar: bool = False  # a bar, pub, nightclub or beer garden: evenings only (decision 13)
 
 
 def merge(*result_sets: Sequence[PlaceHit]) -> list[PlaceHit]:

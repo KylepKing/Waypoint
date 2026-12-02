@@ -191,10 +191,12 @@ def _insert_days(
         assert day_row is not None
         for sequence, stop in enumerate(day.stops, start=1):
             check = outcome.checks.get(stop.place_id)
+            long = outcome.long_legs.get((day.date, stop.place_id))
             conn.execute(
                 "INSERT INTO trip_stops (day_id, place_id, sequence, arrival, departure,"
-                " travel_minutes_from_previous, meal, verified, flag, flag_sources, reasons)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                " travel_minutes_from_previous, meal, verified, flag, flag_sources, reasons,"
+                " travel_mode, ride_minutes, ride_price_usd_minor)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     day_row[0],
                     stop.place_id,
@@ -207,6 +209,9 @@ def _insert_days(
                     None if check is None else check.flag,
                     json.dumps([] if check is None or check.flag is None else check.sources),
                     json.dumps(list(outcome.reasons.get(stop.place_id, ()))),
+                    "ride" if long is not None and long.planned else "walk",
+                    None if long is None else long.ride.minutes,
+                    None if long is None else int(long.ride.price_usd * 100),
                 ),
             )
 

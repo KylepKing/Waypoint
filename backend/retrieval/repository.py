@@ -135,7 +135,10 @@ class PlaceRepository:
                    {similarity}, {distance}, p.description,
                    p.visit_min_minutes, p.visit_max_minutes, p.price_minor,
                    coalesce((SELECT jsonb_object_agg(a.aspect, a.score) FROM place_aspects a
-                             WHERE a.place_id = p.id), '{{}}'::jsonb)
+                             WHERE a.place_id = p.id), '{{}}'::jsonb),
+                   (p.category = 'venue' AND EXISTS (
+                       SELECT 1 FROM osm_features f WHERE f.city_id = p.city_id
+                       AND f.kind = 'bar' AND f.osm_id = p.osm_id)) AS bar
             FROM places p
             WHERE {where}
             ORDER BY {order}
@@ -349,6 +352,7 @@ def _hit(row: Sequence[Any], query: PlaceQuery) -> PlaceHit:
         vmax,
         price,
         aspects,
+        bar,
     ) = row
     aspect_scores = {k: float(v) for k, v in aspects.items()}
     return PlaceHit(
@@ -365,6 +369,7 @@ def _hit(row: Sequence[Any], query: PlaceQuery) -> PlaceHit:
         price_minor=price,
         aspects=aspect_scores,
         reasons=_reasons(query, aspect_scores),
+        bar=bool(bar),
     )
 
 

@@ -1,7 +1,15 @@
 from datetime import date, time
+from typing import Any
 
-from backend.retrieval.candidates import NEUTRAL_VALUE, TripRequestParts, _values
+from backend.retrieval.candidates import (
+    NEUTRAL_VALUE,
+    TripRequestParts,
+    _values,
+    build,
+    long_legs,
+)
 from backend.retrieval.queries import PlaceHit
+from backend.solvers.models import PlannedDay, PlannedStop, SolveResult
 
 
 def hit(pid: str, similarity: float | None) -> PlaceHit:
@@ -23,3 +31,38 @@ def test_trip_spec_from_request_parts() -> None:
     )
     spec = parts.trip_spec()
     assert (spec.day_start, spec.day_end, spec.budget_minor) == (510, 1200, 5000)
+
+
+class _Repo:
+    """Two places 3 km apart: a 40-minute walk."""
+
+    def hours(self, ids: Any) -> dict[str, Any]:
+        return {}
+
+    def travel_seconds(self, ids: Any, mode: str) -> dict[tuple[str, str], int]:
+        return {("h", "far"): 2400, ("far", "h"): 2400}
+
+    def unrouted(self, ids: Any) -> set[str]:
+        return set()
+
+
+def at(pid: str, lat: float, category: str = "venue") -> PlaceHit:
+    return PlaceHit(pid, pid, category, lat, 0, 0.5, None, None, 60, 90, None)
+
+
+def test_a_long_walk_becomes_a_ride_when_the_traveler_pays_for_rides() -> None:
+    day = date(2031, 1, 1)
+    hotel, far = at("h", 0.0, "hotel"), at("far", 0.027)  # 3 km north
+    plan = SolveResult(
+        "feasible", (PlannedDay(day, "h", (PlannedStop("far", 600, 660, 40),), 80),), ()
+    )
+    walking = build(_Repo(), TripRequestParts(dates=(day,)), [far], [hotel], lambda ids: None)  # type: ignore[arg-type]
+    assert walking.matrix.minutes("h", "far") == 40
+    tip = long_legs(walking, plan)[(day, "far")]
+    assert not tip.planned and tip.ride.minutes < 40  # walked, with a taxi offered
+
+    parts = TripRequestParts(dates=(day,), rides=True, budget_minor=100_000, currency="USD")
+    riding = build(_Repo(), parts, [far], [hotel], lambda ids: None)  # type: ignore[arg-type]
+    assert riding.matrix.minutes("h", "far") == riding.rides[("h", "far")].minutes
+    assert riding.trip.budget_minor is not None and riding.trip.budget_minor < 100_000
+    assert long_legs(riding, plan)[(day, "far")].planned

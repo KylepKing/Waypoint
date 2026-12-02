@@ -46,6 +46,10 @@ class TripCard(BaseModel):
     budget_per: Literal["total", "person"] = "total"
     interests: list[str] = Field(default=[], max_length=20)
     notes: str = Field(default="", max_length=1000)
+    # How full the days are: relaxed (about 5 stops a day), balanced (8) or packed (11). None:
+    # read from the notes, else balanced.
+    pace: Literal["relaxed", "balanced", "packed"] | None = None
+    rides: bool = False  # willing to pay for taxis or rideshares, out of the budget
 
     @model_validator(mode="after")
     def _fits(self) -> "TripCard":
@@ -161,6 +165,15 @@ class TripStopView(BaseModel):
     flag_sources: list[str]  # the pages behind the flag
     reasons: list[str] = []  # why retrieval picked it ("matched: jazz"), for evidence chips
     price: MoneyView | None = None  # per traveler, in the place's own currency, when known
+    # How the traveler gets here: on foot, or by a ride (taxi or rideshare) the plan pays for.
+    travel_mode: Literal["walk", "ride"] = "walk"
+    # For a walk over 15 minutes, or a planned ride: the ride's estimated time and fare (per car).
+    ride: "RideView | None" = None
+
+
+class RideView(BaseModel):
+    minutes: int
+    price: MoneyView | None
 
 
 class TripDayView(BaseModel):

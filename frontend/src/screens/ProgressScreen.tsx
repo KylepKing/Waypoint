@@ -271,8 +271,10 @@ type QuestionOptions = NonNullable<Awaited<ReturnType<typeof getTrip>>["question
 
 const SURPRISE = "No particular preferences, surprise me.";
 
-/** The question about what the traveler likes: chips for activities and food, plus words. The
- * answer goes back as one line of text, e.g. "Activities: live music. Food: seafood. No spicy food." */
+/** The planner's questions before planning, each a section of chips when asked: what the traveler
+ * likes (activities, food), nights out (how many, until when) and free time, plus words. The answer
+ * goes back as one line of text, e.g. "Activities: Live music. Going out: Two nights, until
+ * Midnight. Free time: Late afternoons. No spicy food." */
 function Preferences({
   tripId,
   question,
@@ -288,6 +290,9 @@ function Preferences({
 }) {
   const [activities, setActivities] = useState<string[]>([]);
   const [food, setFood] = useState<string[]>([]);
+  const [nights, setNights] = useState<string[]>([]);
+  const [until, setUntil] = useState<string[]>([]);
+  const [free, setFree] = useState<string[]>([]);
   const [extra, setExtra] = useState("");
   const send = useMutation({
     mutationFn: (answer: string) => answerTrip(tripId ?? "", answer),
@@ -297,12 +302,16 @@ function Preferences({
     const parts: string[] = [];
     if (activities.length) parts.push(`Activities: ${activities.join(", ")}.`);
     if (food.length) parts.push(`Food: ${food.join(", ")}.`);
+    if (nights.length || until.length)
+      parts.push(`Going out: ${[...nights, ...until.map((u) => `until ${u}`)].join(", ")}.`);
+    if (free.length) parts.push(`Free time: ${free.join(", ")}.`);
     const words = extra.trim();
     if (words) parts.push(/[.!?]$/.test(words) ? words : `${words}.`);
     return parts.join(" ");
   };
   const canSend = tripId !== undefined && !send.isPending;
-  const ready = canSend && (activities.length > 0 || food.length > 0 || extra.trim() !== "");
+  const picked = [activities, food, nights, until, free].some((p) => p.length > 0);
+  const ready = canSend && (picked || extra.trim() !== "");
   return (
     <form
       className="rounded-[22px] border border-sun bg-sun-soft p-4"
@@ -315,8 +324,11 @@ function Preferences({
         <MessageCircleQuestion className="mt-0.5 h-4 w-4 shrink-0 text-[#8a5a12]" aria-hidden="true" />
         {question ?? "…"}
       </p>
-      <ChipGroup id="answer-activities" label="Activities" options={options.activities} picked={activities} setPicked={setActivities} />
-      <ChipGroup id="answer-food" label="Food" options={options.food} picked={food} setPicked={setFood} />
+      <ChipGroup id="answer-activities" label="Activities" options={options.activities ?? []} picked={activities} setPicked={setActivities} />
+      <ChipGroup id="answer-food" label="Food" options={options.food ?? []} picked={food} setPicked={setFood} />
+      <ChipGroup id="answer-nights" label="Nights out" options={options.nights ?? []} picked={nights} setPicked={setNights} single />
+      <ChipGroup id="answer-until" label="Until" options={options.until ?? []} picked={until} setPicked={setUntil} single />
+      <ChipGroup id="answer-free" label="Keep free" options={options.free ?? []} picked={free} setPicked={setFree} />
       <label htmlFor="trip-answer" className="mt-3 block font-mono text-[10px] uppercase tracking-[.12em] text-muted">
         Anything else?
       </label>
@@ -343,7 +355,7 @@ function Preferences({
           className="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-4 py-2 text-sm text-ink-2 hover:border-ink-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-sea focus-visible:ring-offset-2 disabled:opacity-40"
         >
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-          Surprise me
+          {options.activities ? "Surprise me" : "No preference"}
         </button>
       </div>
       {send.isError && (
@@ -364,12 +376,14 @@ function ChipGroup({
   options,
   picked,
   setPicked,
+  single = false,
 }: {
   id: string;
   label: string;
   options: string[];
   picked: string[];
   setPicked: (f: (all: string[]) => string[]) => void;
+  single?: boolean; // one choice at most: picking another replaces it
 }) {
   if (options.length === 0) return null;
   return (
@@ -385,7 +399,9 @@ function ChipGroup({
               key={name}
               type="button"
               aria-pressed={on}
-              onClick={() => setPicked((all) => (all.includes(name) ? all.filter((x) => x !== name) : [...all, name]))}
+              onClick={() =>
+                setPicked((all) => (all.includes(name) ? all.filter((x) => x !== name) : single ? [name] : [...all, name]))
+              }
               className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[12.5px] focus:outline-none focus-visible:ring-2 focus-visible:ring-sea focus-visible:ring-offset-2 ${
                 on ? "border-ink bg-ink text-card" : "border-line bg-card text-ink-2 hover:border-ink-2"
               }`}
