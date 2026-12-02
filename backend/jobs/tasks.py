@@ -430,6 +430,14 @@ def _planner() -> Planner:
     zones = TimezoneFinder()
     assert embedder.encode_documents is not None
 
+    from backend.jobs.geofabrik_fallback import fallback_builder
+
+    fallback = (
+        fallback_builder(lambda: psycopg.connect(sync_database_url()))
+        if settings.geofabrik_fallback
+        else None
+    )
+
     def cities(conn: psycopg.Connection[Any]) -> OnDemandCities:
         return OnDemandCities(
             conn,
@@ -438,6 +446,7 @@ def _planner() -> Planner:
             settings.embedding_model,
             lambda lat, lon: zones.timezone_at(lat=lat, lng=lon),
             today=datetime.now(UTC).date(),
+            fallback=fallback,
         )
 
     def osrm(conn: psycopg.Connection[Any]) -> Callable[[Sequence[str]], None]:

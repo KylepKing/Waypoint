@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     # Longest a trip waits for a build. A live Lisbon fetch (5,553 places) took 400 s on public
     # Overpass, before loading and embedding.
     on_demand_build_seconds: float = Field(default=900, gt=0)
+    # When the public Overpass servers fail a build, have the builder build the city from
+    # its region's Geofabrik extract instead (backend/jobs/geofabrik_fallback.py).
+    geofabrik_fallback: bool = True
     overpass_retry_seconds: float = Field(default=20, ge=0)  # pause before retrying busy servers
     # A URL or email added to the User-Agent of on-demand builds. Nominatim and Wikimedia ask
     # clients to give one, and Wikimedia rate-limits anonymous clients harder. Empty: none.
