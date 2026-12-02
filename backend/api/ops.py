@@ -172,6 +172,8 @@ def _service_checks() -> list[Any]:
     checks = []
     if settings.router_service_url:
         checks.append(_router_service(settings.router_service_url))
+    if settings.transit_service_url:
+        checks.append(_transit_service(settings.transit_service_url))
     checks.append(
         _probe("Walking router", f"{settings.osrm_url}/nearest/v1/foot/0,0", lambda _: "answers")
     )
@@ -198,6 +200,22 @@ async def _router_service(base: str) -> Check:
 
     check = await _probe("Router service", f"{base.rstrip('/')}/graphs", describe)
     if check.state == "ok" and ("failed" in check.detail or check.detail.startswith("0 graphs")):
+        check.state = "warn"
+    return check
+
+
+async def _transit_service(base: str) -> Check:
+    def describe(response: httpx.Response) -> str:
+        networks: dict[str, dict[str, Any]] = response.json()
+        by: dict[str, int] = {}
+        for n in networks.values():
+            by[str(n.get("status"))] = by.get(str(n.get("status")), 0) + 1
+        ready = by.pop("ready", 0)
+        parts = [f"{ready} {'city' if ready == 1 else 'cities'} with transit"]
+        return ", ".join([*parts, *(f"{v} {k.replace('_', ' ')}" for k, v in sorted(by.items()))])
+
+    check = await _probe("Transit service", f"{base.rstrip('/')}/networks", describe)
+    if check.state == "ok" and "failed" in check.detail:
         check.state = "warn"
     return check
 

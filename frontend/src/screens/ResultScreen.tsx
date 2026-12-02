@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   BedDouble,
+  BusFront,
   Car,
   CircleAlert,
   ExternalLink,
@@ -259,7 +260,16 @@ function StopRow({ stop, estimated, mustInclude, hot, onHot }: StopProps) {
           <div className="flex w-8 justify-center">
             <div className="h-8 border-l-2 border-dotted border-line" />
           </div>
-          {stop.travel_mode === "ride" ? (
+          {stop.travel_mode === "transit" && stop.transit ? (
+            <span className="flex flex-col self-center font-mono text-[11px] text-muted">
+              <span className="inline-flex items-center gap-1">
+                <BusFront className="h-3 w-3" />≈ {stop.transit.minutes} min by {stop.transit.summary}
+                {stop.transit.leave_at && <> · leave {clock(stop.transit.leave_at)}</>}
+                {stop.transit.fare && <> · about {stop.transit.fare.text}</>}
+              </span>
+              <TransitSource source={stop.transit.source} />
+            </span>
+          ) : stop.travel_mode === "ride" ? (
             <span className="inline-flex items-center gap-1 self-center font-mono text-[11px] text-muted">
               <Car className="h-3 w-3" />≈ {stop.travel_minutes_from_previous} min by taxi or rideshare
               {stop.ride?.price && <> · about {stop.ride.price.text}</>}
@@ -271,6 +281,14 @@ function StopRow({ stop, estimated, mustInclude, hot, onHot }: StopProps) {
                 {estimated ? "≈ " : ""}
                 {stop.travel_minutes_from_previous} min walk
               </span>
+              {stop.transit && (
+                <span className="inline-flex items-center gap-1">
+                  <BusFront className="h-3 w-3" />
+                  or ≈ {stop.transit.minutes} min by {stop.transit.summary}
+                  {stop.transit.leave_at && <> (leave {clock(stop.transit.leave_at)})</>}
+                </span>
+              )}
+              {stop.transit && <TransitSource source={stop.transit.source} />}
               {stop.ride && (
                 <span className="inline-flex items-center gap-1">
                   <Car className="h-3 w-3" />
@@ -452,9 +470,15 @@ function Centered({ children }: { children: React.ReactNode }) {
   return <main className="topo grid min-h-[calc(100vh-64px)] place-items-center px-4 text-muted">{children}</main>;
 }
 
+/** Credit for the timetables a transit suggestion comes from (open data licences ask for it). */
+function TransitSource({ source }: { source: string | null }) {
+  if (!source) return null;
+  return <span className="text-[10px] text-muted/80">Timetables: {source}</span>;
+}
+
 function dayWalk(day: Day): number {
   return day.stops.reduce(
-    (n, s) => n + (s.travel_mode === "ride" ? 0 : (s.travel_minutes_from_previous ?? 0)),
+    (n, s) => n + (s.travel_mode && s.travel_mode !== "walk" ? 0 : (s.travel_minutes_from_previous ?? 0)),
     0,
   );
 }

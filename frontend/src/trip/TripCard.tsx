@@ -303,11 +303,11 @@ export function TripCard({ onQueued }: Props) {
               className="mt-0.5 h-4 w-4 accent-[var(--color-ink)]"
             />
             <span>
-              Happy to pay for taxis or rideshares
+              Happy to pay for taxis, rideshares or public transport
               <span className="block text-[12.5px] text-muted">
                 {rides
-                  ? "Walks over 15 minutes become rides, and the fares come out of the budget."
-                  : "Off: you walk, and walks over 15 minutes show a taxi estimate."}
+                  ? "Walks over 15 minutes become a bus, train or ride, and the fares come out of the budget."
+                  : "Off: you walk, and walks over 15 minutes show public transport and taxi options."}
               </span>
             </span>
           </label>

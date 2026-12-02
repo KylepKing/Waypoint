@@ -18,6 +18,7 @@ import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, time
+from typing import Literal
 
 from backend.money import Money
 from backend.pipeline.matrix import OsrmUnavailable
@@ -33,6 +34,7 @@ from backend.solvers.models import (
     Hotel,
     Location,
     MealSlot,
+    Minutes,
     SolveResult,
     TimeWindow,
     TravelMatrix,
@@ -47,6 +49,7 @@ from backend.transfers.rides import (
     km_between,
     ride,
 )
+from backend.transfers.transit import TransitRoute
 
 NEUTRAL_VALUE = 50
 MEAL_CATEGORIES = frozenset({"restaurant"})
@@ -118,6 +121,7 @@ class SolverInput:
     # Stops with no hours from any source, given typical hours for their kind of place (8b.5):
     # each one planned must be flagged hours_unconfirmed.
     hours_assumed: frozenset[str] = frozenset()
+    trip_rides: bool = False  # the traveler pays for rides (and public transport)
     # Pairs planned as a ride instead of a long walk (the traveler pays for rides): their estimate.
     rides: dict[tuple[str, str], Ride] = field(default_factory=dict)
 
@@ -223,6 +227,7 @@ def build(
         travel_unrouted=unrouted,
         hours_assumed=frozenset(assumed),
         rides=rides,
+        trip_rides=request.rides,
     )
 
 
@@ -240,34 +245,54 @@ def ride_allowance(request: TripRequestParts) -> int:
 
 @dataclass(frozen=True)
 class LongLeg:
-    """The way to a stop when walking there takes more than LONG_WALK_MINUTES."""
+    """The way to a stop when walking there takes more than LONG_WALK_MINUTES (or the plan takes a
+    ride there): how the plan gets there, and the other ways offered."""
 
-    planned: bool  # True: the plan takes the ride; False: it walks, and the ride is a tip
-    ride: Ride
+    mode: Literal["walk", "ride", "transit"]
+    ride: Ride | None = None  # a taxi or rideshare estimate: taken, or offered
+    transit: TransitRoute | None = None  # public transport that arrives in time: taken, or offered
 
 
-def long_legs(si: SolverInput, result: SolveResult) -> dict[tuple[date, str], LongLeg]:
-    """Each planned stop reached by a long walk, by (day, stop id): the ride the plan takes there,
-    or a ride estimate to offer instead of the walk."""
+# (from, to, day, arrival minute) -> a public transport route arriving by then, with the minute
+# (local) it leaves at; None when there's none.
+TransitLookup = Callable[[Location, Location, date, Minutes], tuple[TransitRoute, Minutes] | None]
+
+
+def long_legs(
+    si: SolverInput, result: SolveResult, transit: TransitLookup | None = None
+) -> dict[tuple[date, str], LongLeg]:
+    """Each planned stop reached by a long walk or a planned ride, by (day, stop id).
+
+    Public transport that still arrives on time is offered for a long walk, and taken instead of
+    a planned ride (it's cheaper). A planned ride stays when no transit fits; a long walk keeps its
+    taxi estimate as a tip."""
     where = {c.place_id: c.location for c in si.candidates}
     where.update({h.place_id: h.location for h in si.hotels})
     out: dict[tuple[date, str], LongLeg] = {}
     for day in result.days:
-        previous = day.hotel_id
+        previous, free_from = day.hotel_id, si.trip.window(day.date)[0]
         for stop in day.stops:
             pair = (previous, stop.place_id)
-            if pair in si.rides:
-                out[(day.date, stop.place_id)] = LongLeg(True, si.rides[pair])
-            elif (
-                stop.travel_minutes_from_previous > LONG_WALK_MINUTES
-                and previous in where
-                and stop.place_id in where
-            ):
+            walk = stop.travel_minutes_from_previous
+            known = previous in where and stop.place_id in where
+            if known and (pair in si.rides or walk > LONG_WALK_MINUTES):
                 a, b = where[previous], where[stop.place_id]
-                option = ride(km_between(a.lat, a.lon, b.lat, b.lon))
-                if option.minutes < stop.travel_minutes_from_previous:
-                    out[(day.date, stop.place_id)] = LongLeg(False, option)
-            previous = stop.place_id
+                taxi = si.rides.get(pair) or ride(km_between(a.lat, a.lon, b.lat, b.lon))
+                found = None if transit is None else transit(a, b, day.date, stop.arrival)
+                bus = found[0] if found is not None and found[1] >= free_from else None
+                if pair in si.rides:
+                    out[(day.date, stop.place_id)] = LongLeg(
+                        "transit" if bus else "ride", taxi, bus
+                    )
+                elif bus is not None and bus.minutes < walk:
+                    out[(day.date, stop.place_id)] = LongLeg(
+                        "transit" if si.trip_rides else "walk",
+                        taxi if taxi.minutes < walk else None,
+                        bus,
+                    )
+                elif taxi.minutes < walk:
+                    out[(day.date, stop.place_id)] = LongLeg("walk", taxi)
+            previous, free_from = stop.place_id, stop.departure
     return out
 
 

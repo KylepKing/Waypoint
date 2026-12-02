@@ -4,7 +4,12 @@ about once when missing, and turned into what the solvers need."""
 from datetime import date, time, timedelta
 from decimal import Decimal
 
-from backend.harness.constraints import TripConstraints, going_out_days, to_constraints
+from backend.harness.constraints import (
+    PARSE_SCHEMA,
+    TripConstraints,
+    going_out_days,
+    to_constraints,
+)
 from backend.harness.legs import from_card
 from backend.harness.orchestrator import (
     FREE_TIME_QUESTION_START,
@@ -39,6 +44,22 @@ def test_the_parse_reads_pace_free_time_nights_out_and_rides() -> None:
     assert (c.nightlife_nights, c.nightlife_until, c.rides) == (2, time(23, 59), True)
     old = to_constraints(GOOD)  # a version 5 reply: the defaults
     assert (old.pace, old.max_stops, old.nightlife_nights, old.rides) == (None, 8, None, False)
+
+
+def test_enums_in_the_parse_schema_are_plain_strings() -> None:
+    # The provider rejects an enum whose declared type is a list ("Enum value 'relaxed' does not
+    # match declared type"), so a nullable enum needs anyOf.
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            if "enum" in node:
+                assert node.get("type") == "string", node
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(PARSE_SCHEMA)
 
 
 def test_the_card_pace_and_rides_win_over_the_notes() -> None:

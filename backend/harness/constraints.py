@@ -270,7 +270,13 @@ PARSE_SCHEMA: dict[str, Any] = {
         "lodging_prefs": _STRING_LIST,
         "day_start": {"type": "string"},
         "day_end": {"type": "string"},
-        "pace": {"type": ["string", "null"], "enum": ["relaxed", "balanced", "packed", None]},
+        # An enum can't share a ["string", "null"] type in strict schemas: one branch each.
+        "pace": {
+            "anyOf": [
+                {"type": "string", "enum": ["relaxed", "balanced", "packed"]},
+                {"type": "null"},
+            ]
+        },
         "free_blocks": {"type": "array", "items": _BLOCK_SCHEMA},
         "nightlife_nights": {"type": ["integer", "null"]},
         "nightlife_until": {"type": ["string", "null"]},

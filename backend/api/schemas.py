@@ -165,15 +165,25 @@ class TripStopView(BaseModel):
     flag_sources: list[str]  # the pages behind the flag
     reasons: list[str] = []  # why retrieval picked it ("matched: jazz"), for evidence chips
     price: MoneyView | None = None  # per traveler, in the place's own currency, when known
-    # How the traveler gets here: on foot, or by a ride (taxi or rideshare) the plan pays for.
-    travel_mode: Literal["walk", "ride"] = "walk"
+    # How the traveler gets here: on foot, by a ride (taxi or rideshare) or public transport.
+    travel_mode: Literal["walk", "ride", "transit"] = "walk"
     # For a walk over 15 minutes, or a planned ride: the ride's estimated time and fare (per car).
     ride: "RideView | None" = None
+    # Public transport there, from the city's timetables: taken, or offered for a long walk.
+    transit: "TransitView | None" = None
 
 
 class RideView(BaseModel):
     minutes: int
     price: MoneyView | None
+
+
+class TransitView(BaseModel):
+    minutes: int  # door to door, walks to and from the stops included
+    leave_at: time | None  # when to set off, local
+    summary: str  # "Streetcar 12, then Bus 57"
+    fare: MoneyView | None  # a typical fare per boarding, per traveler: an estimate
+    source: str | None  # the timetables' publishers (attribution)
 
 
 class TripDayView(BaseModel):

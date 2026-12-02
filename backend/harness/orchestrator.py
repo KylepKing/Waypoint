@@ -55,8 +55,9 @@ import json
 import time as clock
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any, Literal
+from zoneinfo import ZoneInfo
 
 import psycopg
 
@@ -69,12 +70,13 @@ from backend.harness.tools import TripState, solve_itinerary, summarize
 from backend.harness.verify import StopCheck, VerifyStage
 from backend.llm.gateway import BudgetExceeded, ChatClient, Ledger, LLMUnavailable
 from backend.rates import RateTable
-from backend.retrieval.candidates import LongLeg, long_legs
+from backend.retrieval.candidates import LongLeg, TransitLookup, long_legs
 from backend.retrieval.queries import PlaceHit, PlaceQuery
 from backend.retrieval.repository import PlaceRepository
 from backend.solvers import chain
 from backend.solvers.itinerary import SolveOptions
-from backend.solvers.models import SolveResult
+from backend.solvers.models import Location, SolveResult
+from backend.transfers.transit import TransitClient, TransitRoute
 
 if TYPE_CHECKING:
     from backend.harness.legs import LegOutcome, PlannedTransfer
@@ -480,7 +482,9 @@ def plan_city(
             "solved", "walking times are estimated from distance: no walking routes for this city"
         )
     planned = {s.place_id for d in state.result.days for s in d.stops}
-    outcome.long_legs = long_legs(state.solver_input, state.result)
+    outcome.long_legs = long_legs(
+        state.solver_input, state.result, _transit(state.repo, state.city)
+    )
     if verification is not None:
         outcome.checks = verification.stop_checks(planned)
         if (reason := verification.degraded_reason(planned)) is not None:
@@ -518,6 +522,48 @@ class _Budget:
 
     def room_for_a_call(self) -> bool:
         return self.left() >= get_settings().llm_timeout_seconds
+
+
+def _transit_client() -> TransitClient | None:
+    url = get_settings().transit_service_url
+    return TransitClient(url) if url else None
+
+
+def _ask_for_transit(repo: PlaceRepository, city: str) -> None:
+    """Have the transit service gather the city's timetables while the trip plans (best-effort:
+    a city that isn't ready yet gets taxi estimates this time)."""
+    client = _transit_client()
+    if client is None:
+        return
+    try:
+        info = repo.city_info(city)
+    except (psycopg.Error, LookupError, ValueError):
+        return
+    if info.lat is not None and info.lon is not None:
+        client.ensure(city, info.lat, info.lon)
+
+
+def _transit(repo: PlaceRepository, city: str) -> TransitLookup | None:
+    """Public transport routes in the city, in its local time; None without the service."""
+    client = _transit_client()
+    if client is None:
+        return None
+    try:
+        zone = ZoneInfo(repo.city_info(city).timezone)
+    except (psycopg.Error, LookupError, ValueError):
+        return None
+
+    def lookup(a: Location, b: Location, day: date, arrive: int) -> tuple[TransitRoute, int] | None:
+        by = datetime.combine(day, time(arrive // 60 % 24, arrive % 60), zone)
+        route = client.route(city, (a.lat, a.lon), (b.lat, b.lon), by)
+        if route is None:
+            return None
+        leave = route.leave_at.astimezone(zone)
+        if leave.date() != day:
+            return None  # leaves the day before: not a sensible suggestion
+        return replace(route, leave_at=leave), leave.hour * 60 + leave.minute
+
+    return lookup
 
 
 def _resolve(
@@ -568,6 +614,7 @@ def _resolve(
         else:
             outcome.event("building", f"{name!r} is {city}")
     outcome.city = city
+    _ask_for_transit(repo, city)
     currency = repo.city_currency(city)
     # A budget stated without a currency is in the traveler's own, else the destination's.
     outcome.constraints = outcome.constraints.with_budget_currency(

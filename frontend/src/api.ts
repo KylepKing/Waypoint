@@ -44,9 +44,17 @@ export interface Stop {
   price: Money | null;
   // How the traveler gets here: on foot, or a ride (taxi or rideshare) the plan pays for.
   // Optional for a backend from before rides.
-  travel_mode?: "walk" | "ride";
+  travel_mode?: "walk" | "ride" | "transit";
   // A walk over 15 minutes, or a planned ride: the ride's estimated time and fare (per car).
   ride?: { minutes: number; price: Money | null } | null;
+  // Public transport there, from the city's timetables: taken, or offered for a long walk.
+  transit?: {
+    minutes: number; // door to door
+    leave_at: string | null; // "HH:MM:SS", local
+    summary: string; // "Streetcar 12, then Bus 57"
+    fare: Money | null; // a typical fare per traveler: an estimate
+    source: string | null; // the timetables' publishers
+  } | null;
 }
 
 export interface Day {

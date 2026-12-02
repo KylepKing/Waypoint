@@ -109,6 +109,17 @@ def main(argv: list[str] | None = None) -> int:
                     f"  {clock(s.arrival):%H:%M}-{clock(s.departure):%H:%M}  "
                     f"{names.get(s.place_id, s.place_id)}{meal}{status}"
                 )
+                long = outcome.long_legs.get((day.date, s.place_id))
+                if long is not None:
+                    ways = [f"{long.mode}, {s.travel_minutes_from_previous} min planned"]
+                    if long.transit is not None:
+                        bus = long.transit
+                        ways.append(
+                            f"transit {bus.minutes} min ({bus.summary}, leave {bus.leave_at:%H:%M})"
+                        )
+                    if long.ride is not None:
+                        ways.append(f"taxi {long.ride.minutes} min (${long.ride.price_usd})")
+                    print(f"      getting there: {'; '.join(ways)}")
     if len(outcome.legs) > 1 or outcome.transfers:
         print("\nlegs:")
         for leg in outcome.legs:
