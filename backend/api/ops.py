@@ -20,6 +20,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -44,6 +45,12 @@ STALE_HEARTBEAT = "2 minutes"
 NOMINATIM_STATUS = "https://nominatim.openstreetmap.org/status"
 # overpass-api.de answers 406 to httpx's default User-Agent; the public servers ask for a named one.
 HEALTH_AGENT = "Waypoint/0.1 (dev portal health check)"
+# Overpass servers are checked with the smallest real query, not their /status page: a server's
+# status page can hang while it answers queries (overpass.private.coffee did), and a query is what
+# builds need. Ten seconds, as a busy server is slow but still usable.
+OVERPASS = "Overpass"
+OVERPASS_QUERY = "[out:json][timeout:5];node(1);out;"
+OVERPASS_TIMEOUT = 10.0
 REPO = Path(__file__).resolve().parents[2]
 EVAL_RESULTS = REPO / "eval" / "results"
 DATA = REPO / "data"
@@ -89,7 +96,7 @@ async def health(_: Admin, session: Session) -> Health:
         ms=round(1000 * (clock.monotonic() - started)),
     )
     queues, workers = await _queues(session)
-    services = await asyncio.gather(*_service_checks())
+    services = _overpass_overall(list(await asyncio.gather(*_service_checks())))
     queue_check = _queue_check(queues, workers)
     result = Health(
         checked_at=datetime.now(UTC),
@@ -171,7 +178,12 @@ def _service_checks() -> list[Any]:
     for url in settings.overpass_urls:
         host = httpx.URL(url).host
         checks.append(
-            _probe(f"Overpass · {host}", url.replace("/interpreter", "/status"), _overpass)
+            _probe(
+                f"{OVERPASS} · {host}",
+                f"{url}?{urlencode({'data': OVERPASS_QUERY})}",
+                _overpass,
+                wait=OVERPASS_TIMEOUT,
+            )
         )
     checks.append(_probe("Nominatim", NOMINATIM_STATUS, lambda _: "answers"))
     return checks
@@ -191,30 +203,41 @@ async def _router_service(base: str) -> Check:
 
 
 def _overpass(response: httpx.Response) -> str:
-    """Overpass's /status is plain text: '... N slots available now.' or when the next frees up."""
-    body = response.text
-    for line in body.splitlines():
-        if "slots available" in line:
-            return line.strip()
-    return "answers"
+    """A server that answers the tiny query with data is usable; one that answers with an error
+    page (busy, overloaded) isn't."""
+    if '"elements"' not in response.text:
+        raise ValueError("answered without data")
+    return "answers a query"
 
 
-async def _probe(name: str, url: str, describe: Any) -> Check:
+def _overpass_overall(checks: list[Check]) -> list[Check]:
+    """On-demand builds try each Overpass server in turn, so one down while another answers is a
+    warning, not an outage. Only when none answers are they down."""
+    servers = [c for c in checks if c.name.startswith(OVERPASS)]
+    if any(c.state == "ok" for c in servers):
+        for c in servers:
+            if c.state == "down":
+                c.state = "warn"
+                c.detail = f"{c.detail}; builds use the servers that answer"
+    return checks
+
+
+async def _probe(name: str, url: str, describe: Any, *, wait: float = CHECK_TIMEOUT) -> Check:
     started = clock.monotonic()
     try:
         contact = get_settings().api_contact.strip()
         agent = f"{HEALTH_AGENT[:-1]}; {contact})" if contact else HEALTH_AGENT
-        async with httpx.AsyncClient(
-            timeout=CHECK_TIMEOUT, headers={"User-Agent": agent}
-        ) as client:
+        async with httpx.AsyncClient(timeout=wait, headers={"User-Agent": agent}) as client:
             response = await client.get(url)
         ms = round(1000 * (clock.monotonic() - started))
         if response.status_code >= 400:
             return Check(name=name, state="down", detail=f"HTTP {response.status_code}", ms=ms)
         return Check(name=name, state="ok", detail=describe(response), ms=ms)
     except httpx.TimeoutException:
-        return Check(name=name, state="down", detail=f"no answer in {CHECK_TIMEOUT:.0f} s")
-    except (httpx.HTTPError, ValueError) as exc:
+        return Check(name=name, state="down", detail=f"no answer in {wait:.0f} s")
+    except ValueError as exc:  # it answered, but not usefully (describe said why)
+        return Check(name=name, state="down", detail=str(exc) or "bad answer")
+    except httpx.HTTPError as exc:
         return Check(name=name, state="down", detail=type(exc).__name__)
 
 
